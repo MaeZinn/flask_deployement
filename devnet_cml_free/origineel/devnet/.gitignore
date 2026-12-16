@@ -1,0 +1,12 @@
+# Bestanden die NIET in git/GitHub mogen
+# (databases, virtual environments, logs, PID-bestanden, geheimen)
+*.db
+data/
+venv/
+.venv/
+__pycache__/
+*.pyc
+*.log
+*.pid
+.env
+secret_key

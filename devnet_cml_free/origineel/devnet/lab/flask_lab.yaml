@@ -1,0 +1,226 @@
+annotations: []
+nodes:
+  - id: n0
+    label: ext-conn-1
+    node_definition: external_connector
+    x: -520
+    y: 0
+    configuration: System Bridge
+    tags: []
+    interfaces:
+      - id: i0
+        label: port
+        slot: 0
+        type: physical
+  - id: n1
+    label: router-1
+    node_definition: iol-xe
+    x: -240
+    y: 0
+    tags: []
+    configuration: |-
+      hostname router-1
+      !
+      username cisco privilege 15 secret __WACHTWOORD__
+      no ip domain lookup
+      !
+      ! Ethernet0/0 = buitenkant (DevNet-netwerk 10.10.20.0/24)
+      interface Ethernet0/0
+       description naar DevNet (extern)
+       ip address __ROUTER_IP__ 255.255.255.0
+       ip nat outside
+       no shutdown
+      !
+      ! Ethernet0/1 = binnenkant (lab-LAN 10.123.0.0/24)
+      interface Ethernet0/1
+       description naar SW2 (intern LAN)
+       ip address 10.123.0.1 255.255.255.0
+       ip nat inside
+       no shutdown
+      !
+      ! Dynamic NAT (PAT/overload): alle LAN-toestellen naar buiten via E0/0
+      ip access-list standard NAT_INSIDE
+       permit 10.123.0.0 0.0.0.255
+      ip nat inside source list NAT_INSIDE interface Ethernet0/0 overload
+      !
+      ! Static PAT: van buiten naar de server ubuntu-te (10.123.0.254)
+      ip nat inside source static tcp 10.123.0.254 22 interface Ethernet0/0 2222
+      ip nat inside source static tcp 10.123.0.254 5050 interface Ethernet0/0 50505
+      ip nat inside source static tcp 10.123.0.254 5555 interface Ethernet0/0 55555
+      ip nat inside source static tcp 10.123.0.254 80 interface Ethernet0/0 8080
+      ip nat inside source static tcp 10.123.0.254 443 interface Ethernet0/0 8443
+      !
+      ip route 0.0.0.0 0.0.0.0 10.10.20.254
+      !
+      line con 0
+       logging synchronous
+      line vty 0 4
+       login local
+      !
+      end
+    interfaces:
+      - id: i0
+        label: Ethernet0/0
+        slot: 0
+        type: physical
+      - id: i1
+        label: Ethernet0/1
+        slot: 1
+        type: physical
+      - id: i2
+        label: Ethernet0/2
+        slot: 2
+        type: physical
+      - id: i3
+        label: Ethernet0/3
+        slot: 3
+        type: physical
+  - id: n2
+    label: SW2
+    node_definition: ioll2-xe
+    x: -40
+    y: 0
+    tags: []
+    configuration: |-
+      hostname SW2
+      !
+      username cisco privilege 15 secret __WACHTWOORD__
+      no ip domain lookup
+      !
+      interface Vlan1
+       ip address 10.123.0.251 255.255.255.0
+       no shutdown
+      ip default-gateway 10.123.0.1
+      !
+      line con 0
+       logging synchronous
+      line vty 0 4
+       login local
+      !
+      end
+    interfaces:
+      - id: i0
+        label: Ethernet0/0
+        slot: 0
+        type: physical
+      - id: i1
+        label: Ethernet0/1
+        slot: 1
+        type: physical
+      - id: i2
+        label: Ethernet0/2
+        slot: 2
+        type: physical
+      - id: i3
+        label: Ethernet0/3
+        slot: 3
+        type: physical
+  - id: n3
+    label: client-1
+    node_definition: desktop
+    x: 320
+    y: 0
+    tags: []
+    configuration: |-
+      # Alpine-client in het LAN (voor interne tests: apk add curl lynx)
+      hostname client-1
+      cat << EOF > /etc/network/interfaces
+      auto lo
+      iface lo inet loopback
+
+      auto eth0
+      iface eth0 inet static
+          address 10.123.0.253
+          netmask 255.255.255.0
+          gateway 10.123.0.1
+      EOF
+      # 1.1.1.1 en 8.8.8.8 zijn geblokkeerd in de DevNet-sandbox -> OpenDNS
+      echo "nameserver 208.67.222.222" > /etc/resolv.conf
+      echo "nameserver 208.67.220.220" >> /etc/resolv.conf
+      lbu commit -d "netwerk"
+      rc-service networking restart
+    interfaces:
+      - id: i0
+        label: eth0
+        slot: 0
+        type: physical
+  - id: n4
+    label: ubuntu-te
+    node_definition: ubuntu
+    x: 320
+    y: 200
+    boot_disk_size: 16
+    tags: []
+    configuration: |-
+      #cloud-config
+      hostname: ubuntu-te
+      manage_etc_hosts: false
+      system_info:
+        default_user:
+          name: cisco
+      password: __WACHTWOORD__
+      chpasswd:
+        expire: false
+      ssh_pwauth: true
+      ssh_authorized_keys:
+        - __SSH_PUBLIC_KEY__
+      write_files:
+        # vast IP + OpenDNS (1.1.1.1 en 8.8.8.8 zijn geblokkeerd in de sandbox)
+        - path: /etc/netplan/99-lab-static.yaml
+          permissions: '0600'
+          content: |
+            network:
+              version: 2
+              ethernets:
+                ens2:
+                  dhcp4: false
+                  addresses: [10.123.0.254/24]
+                  routes:
+                    - to: default
+                      via: 10.123.0.1
+                  nameservers:
+                    addresses: [208.67.222.222, 208.67.220.220]
+        # OpenDNS blokkeert de weer-API -> vast IP
+        - path: /etc/hosts
+          content: |
+            127.0.0.1 localhost
+            127.0.1.1 ubuntu-te
+            __METEO_IP__ api.open-meteo.com
+      runcmd:
+        - netplan apply
+        - sed -i 's#http://security.ubuntu.com#http://archive.ubuntu.com#g' /etc/apt/sources.list.d/ubuntu.sources
+    interfaces:
+      - id: i0
+        label: ens2
+        slot: 0
+        type: physical
+links:
+  - id: l0
+    n1: n1
+    i1: i0
+    n2: n0
+    i2: i0
+    label: router-1-e0/0 <-> ext-conn-1
+  - id: l1
+    n1: n1
+    i1: i1
+    n2: n2
+    i2: i0
+    label: router-1-e0/1 <-> SW2-e0/0
+  - id: l2
+    n1: n3
+    i1: i0
+    n2: n2
+    i2: i2
+    label: client-1 <-> SW2-e0/2
+  - id: l3
+    n1: n4
+    i1: i0
+    n2: n2
+    i2: i3
+    label: ubuntu-te <-> SW2-e0/3
+lab:
+  title: Flask App devnet (automatisch)
+  description: router-1 (NAT + Static PAT), SW2, client-1 (Alpine) en ubuntu-te (server voor flask_app en flask_app_login)
+  notes: Gemaakt door labvm/nieuw_lab.sh uit lab/flask_lab.yaml
+  version: 0.2.2

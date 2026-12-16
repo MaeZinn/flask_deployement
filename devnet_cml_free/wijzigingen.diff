@@ -1,0 +1,1735 @@
+diff --git a/.gitignore b/.gitignore
+index d63a368..07033f7 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -10,3 +10,5 @@ __pycache__/
+ *.pid
+ .env
+ secret_key
++# lokale instellingen (bv. ROUTER_IP via DHCP) - per laptop anders
++labvm/config.local.sh
+diff --git a/README.md b/README.md
+index 86a0436..9692876 100644
+--- a/README.md
++++ b/README.md
+@@ -1,5 +1,11 @@
+ # Automated Deployment of Flask Applications
+ 
++> **Versie voor Cisco Modeling Labs (CML) Free.** Overgenomen uit de map `devnet` van
++> [Unluckydodo/infracloud-2026-2027](https://github.com/Unluckydodo/infracloud-2026-2027/tree/main/devnet)
++> en aangepast voor CML Free: router-1 krijgt zijn externe adres via **DHCP**, de DNS van de server is
++> gewoon 1.1.1.1 / 8.8.8.8, en de inhoud van `devnet/` staat in de root van deze repo.
++> De **topologie is ongewijzigd**. Alle aanpassingen: [docs/CML_FREE.md](docs/CML_FREE.md).
++
+ Twee Flask-apps die vanuit GitHub **automatisch** gedeployed worden op de Linux-server **ubuntu-te** (10.123.0.254) in Cisco CML:
+ 
+ - **Deel 1:** met een Python virtual environment (venv), gestart met `nohup`.
+@@ -24,30 +30,31 @@ Login-database: SQLite, tabel `USER_HASH` met de kolommen USERNAME, SALT, HASH,
+ ## Netwerk
+ 
+ ```
+-laptop / LABVM ── (VPN DevNet) ── E0/0 10.10.20.180  router-1  Dynamic NAT (PAT) + Static PAT
++laptop / LABVM ── ext-conn-1 ── E0/0 <ROUTER_IP> (DHCP)  router-1  Dynamic NAT (PAT) + Static PAT
+                                     E0/1 10.123.0.1/24
+-                                         │ switch
++                                         │ SW2
+                     client-1 10.123.0.253 (Alpine)    ubuntu-te 10.123.0.254 (Flask / Docker)
+ ```
+ 
+ | Extern | Intern | Waarvoor |
+ |---|---|---|
+-| `10.10.20.180:50505` | `10.123.0.254:5050` | flask_app (extern 50505, omdat 5050 in CML gereserveerd is) |
+-| `10.10.20.180:55555` | `10.123.0.254:5555` | flask_app_login (HTTPS) |
+-| `10.10.20.180:2222` | `10.123.0.254:22` | SSH voor de deployment |
++| `<ROUTER_IP>:50505` | `10.123.0.254:5050` | flask_app (extern 50505, omdat 5050 in CML gereserveerd is) |
++| `<ROUTER_IP>:55555` | `10.123.0.254:5555` | flask_app_login (HTTPS) |
++| `<ROUTER_IP>:2222` | `10.123.0.254:22` | SSH voor de deployment |
+ 
+ De router-commando's staan met uitleg in [router/router-1_nat.txt](router/router-1_nat.txt).
+ 
+-**Specifiek voor de DevNet-sandbox:**
+-- Er is geen DHCP op E0/0, dus router-1 krijgt het vaste adres 10.10.20.180 met gateway 10.10.20.254.
+-- ubuntu-te gebruikt OpenDNS (208.67.222.222).
+-- OpenDNS blokkeert `api.open-meteo.com`. Die naam staat daarom in `/etc/hosts`, en `server/run_containers.sh` geeft hem met `--add-host` door aan de container.
+-- OpenDNS blokkeert ook `security.ubuntu.com`, dus apt gebruikt `archive.ubuntu.com`.
++**Specifiek voor CML Free:**
++- E0/0 van router-1 krijgt zijn adres **en** de default route via DHCP (`ip address dhcp`). `<ROUTER_IP>` is dat DHCP-adres (bv. 192.168.113.133) en is **niet vast**: kijk het na met `show ip interface brief` op router-1.
++- Zet het adres één keer in `labvm/config.local.sh` (staat niet in git): `echo 'ROUTER_IP=192.168.113.133' > labvm/config.local.sh`.
++- ubuntu-te gebruikt gewoon 1.1.1.1 en 8.8.8.8 (systemd-resolved). De scripts **controleren** DNS, maar wijzigen hem nooit.
++- De Static PAT-regels gebruiken `interface Ethernet0/0`, dus ze blijven werken als het DHCP-adres verandert.
++- Voor de oude DevNet-sandbox (OpenDNS, vast IP 10.10.20.180) zie de oorspronkelijke repo.
+ 
+ ## Mappenstructuur
+ 
+ ```
+-devnet/
++flask_deployement/             (= inhoud van de oorspronkelijke map devnet/)
+ ├── flask_app/                 app 1 (HTTP 5050)
+ │   ├── flask_app.py           code (APP_VERSION = versienummer)
+ │   ├── templates/  static/    HTML, CSS, afbeeldingen
+@@ -89,7 +96,7 @@ devnet/
+ 
+ | Wat | Waar |
+ |---|---|
+-| kopie van de repo | `~/infracloud-2026-2027/devnet` |
++| kopie van de repo | `~/flask_deployement` |
+ | venvs | `~/venvs/flask_app`, `~/venvs/flask_app_login` |
+ | login-database (venv) | `~/flask_data/login/users.db` |
+ | logs en PID's (venv) | `~/flask_data/logs/<app>.log`, `~/flask_data/run/<app>.pid` |
+@@ -100,8 +107,9 @@ devnet/
+ ## Eén keer klaarzetten (LABVM of laptop met Git Bash)
+ 
+ ```bash
+-git clone https://github.com/Unluckydodo/infracloud-2026-2027.git
+-cd infracloud-2026-2027/devnet
++git clone https://github.com/MaeZinn/flask_deployement.git
++cd flask_deployement
++echo 'ROUTER_IP=192.168.113.133' > labvm/config.local.sh   # HUIDIG DHCP-adres van router-1 E0/0
+ bash labvm/setup_ssh_key.sh      # vraagt één keer het wachtwoord van cisco@ubuntu-te
+ ```
+ 
+@@ -140,7 +148,7 @@ Dit doet: `server/prep_docker.sh` (via scp), `git pull`, `docker build` van beid
+ 
+ **Manueel** (op de server):
+ ```bash
+-cd ~/infracloud-2026-2027/devnet
++cd ~/flask_deployement
+ sudo docker build -t flask-app-image       flask_app
+ sudo docker build -t flask-app-login-image flask_app_login
+ sudo docker run -d --name flask-app --restart unless-stopped -p 5050:5050 flask-app-image
+@@ -160,7 +168,7 @@ sudo docker run -d --name flask-app-login --restart unless-stopped -p 5555:5555
+ ## Tests
+ 
+ ```bash
+-sh labvm/test_e2e.sh 10.10.20.180 50505 55555    # extern, via de router
++sh labvm/test_e2e.sh <ROUTER_IP> 50505 55555    # extern, via de router
+ sh labvm/test_e2e.sh 10.123.0.254                # intern (client-1 Alpine: eerst apk add curl)
+ bash labvm/status.sh                             # overzicht van alles
+ ```
+diff --git a/cicd/Jenkinsfile b/cicd/Jenkinsfile
+index 378b8e9..283146e 100644
+--- a/cicd/Jenkinsfile
++++ b/cicd/Jenkinsfile
+@@ -1,8 +1,8 @@
+ // ============================================================
+ // Jenkinsfile - CI/CD-pipeline voor flask_app en flask_app_login (lab 6.3.6)
+ // In Jenkins: New Item -> Pipeline -> "Pipeline script from SCM"
+-//   SCM: Git, Repository URL: https://github.com/Unluckydodo/infracloud-2026-2027.git
+-//   Branch: */main, Script Path: devnet/cicd/Jenkinsfile
++//   SCM: Git, Repository URL: https://github.com/MaeZinn/flask_deployement.git
++//   Branch: */main, Script Path: cicd/Jenkinsfile
+ // Stappen: code ophalen -> unit tests -> images bouwen -> containers (her)starten
+ //          -> testen met curl. Faalt een stap, dan stopt de pipeline (zoals set -e).
+ // De CI-containers gebruiken eigen namen en poorten (5060/5565), zodat ze de
+@@ -12,7 +12,7 @@ pipeline {
+     agent any
+ 
+     environment {
+-        APP_DIR = "devnet"
++        APP_DIR = "."     // inhoud van devnet staat in de root van flask_deployement
+     }
+ 
+     stages {
+diff --git a/cicd/start_jenkins.sh b/cicd/start_jenkins.sh
+index 9670548..ab1da8c 100644
+--- a/cicd/start_jenkins.sh
++++ b/cicd/start_jenkins.sh
+@@ -4,7 +4,7 @@
+ # Waar:   een Linux-machine met Docker: LABVM/DEVASC VM, of de CML-server ubuntu-te
+ # Start:  bash cicd/start_jenkins.sh            -> Jenkins op poort 8080
+ #         HOSTPOORT=80 bash cicd/start_jenkins.sh  (op ubuntu-te: router-PAT 8080 -> 80,
+-#                                                   dan extern http://10.10.20.180:8080)
++#                                                   dan extern http://<ROUTER_IP>:8080)
+ # Wat:    1. oude Jenkins-container verwijderen (alleen als hij bestaat)
+ #         2. Jenkins starten met:
+ #            - volume jenkins-data  : jobs en instellingen blijven bewaard
+diff --git a/docs/CML_FREE.md b/docs/CML_FREE.md
+new file mode 100644
+index 0000000..d030d46
+--- /dev/null
++++ b/docs/CML_FREE.md
+@@ -0,0 +1,73 @@
++# Aanpassing voor Cisco Modeling Labs (CML) Free
++
++Dit project komt uit de map `devnet` van
++[Unluckydodo/infracloud-2026-2027](https://github.com/Unluckydodo/infracloud-2026-2027/tree/main/devnet)
++(commit `b6fa30a`, 16/12/2026). Het is gemaakt voor de **Cisco DevNet-sandbox** en hier aangepast voor **CML Free**.
++
++## Wat bleef hetzelfde
++
++**De topologie is strikt ongewijzigd** (automatisch nagekeken: `lab/flask_lab.yaml` heeft dezelfde 5 toestellen,
++dezelfde node-types, dezelfde interfaces en dezelfde 4 links als het origineel):
++
++| Toestel | Type (node_definition) | Gebruikte interface(s) | Verbonden met |
++|---|---|---|---|
++| ext-conn-1 | external_connector (System Bridge) | port | router-1 E0/0 |
++| router-1 | iol-xe | E0/0 (outside), E0/1 (inside) | ext-conn-1, SW2 E0/0 |
++| SW2 | ioll2-xe | E0/0, E0/2, E0/3 | router-1, client-1, ubuntu-te |
++| client-1 | desktop (Alpine) | eth0 – 10.123.0.253 | SW2 E0/2 |
++| ubuntu-te | ubuntu | ens2 – 10.123.0.254 | SW2 E0/3 |
++
++Ook ongewijzigd: het LAN 10.123.0.0/24, gateway 10.123.0.1, alle Static PAT-regels
++(2222→22, 8080→80, 8443→443, 50505→5050, 55555→5555), de NAT-overload, de apps zelf
++(`flask_app`, `flask_app_login`, templates, Dockerfiles, vaste versies in requirements.txt),
++de mappen op de server (`~/venvs`, `~/flask_data`) en alle functies (venv-deployment, Docker-deployment,
++persistentie, backup, status, Jenkins, 13 end-to-end-tests, 11 unit tests).
++
++## Wat is aangepast
++
++| Bestand | Origineel (DevNet-sandbox) | CML Free |
++|---|---|---|
++| *(structuur)* | alles in `devnet/` | inhoud van `devnet/` in de **root** van `flask_deployement` |
++| `labvm/config.sh` | `ROUTER_IP=10.10.20.180` vast, repo Unluckydodo, `CODE_DIR=~/infracloud-2026-2027/devnet` | `ROUTER_IP` **verplicht** (DHCP), uit omgeving of `labvm/config.local.sh` (in `.gitignore`); repo `MaeZinn/flask_deployement`; `CODE_DIR=~/flask_deployement` |
++| `lab/flask_lab.yaml` | E0/0 vast `__ROUTER_IP__/24` + `ip route ... 10.10.20.254`; OpenDNS; `/etc/hosts`-regel voor open-meteo; apt-bron omzetten | E0/0 `ip address dhcp` (default route uit DHCP); DNS 1.1.1.1 / 8.8.8.8 op ubuntu-te en client-1; geen open-meteo-hack, geen apt-hack. **Nodes/links ongewijzigd.** |
++| `router/router-1_nat.txt` | vast IP + statische default route | `ip address dhcp`, eerst controleren (in jouw router staat alles al), Static PAT volgt `interface Ethernet0/0` |
++| `network/server_netplan.yaml` | DNS 8.8.8.8, 1.1.1.1 | DNS 1.1.1.1, 8.8.8.8 (zoals op ubuntu-te) |
++| `server/fix_sandbox.sh` | zette OpenDNS als DNS faalde | **wijzigt DNS nooit meer**, alleen controle; apt-bron enkel als security.ubuntu.com onbereikbaar is; open-meteo en `--redirect-443` enkel op verzoek |
++| `labvm/alles_uitvoeren.sh` | weer-API-IP opzoeken + `--redirect-443` altijd | alleen controle; extra stap 0d toont wie 5050/5555 gebruikt; `FIX_OPTIES=--redirect-443` om het oude gedrag te krijgen |
++| `labvm/nieuw_lab.sh` | CML op 10.10.20.161, router-IP vooraf vast | `CML=<IP CML Free-VM>` verplicht; router-IP na de start via de CML-API (`layer3_addresses`) of handmatig |
++| `server/start_venv.sh` | startte altijd | stopt met uitleg als 5050/5555 al bezet is door een **onbekend** proces (geen PID-bestand van deze scripts) – niets wordt zomaar afgesloten |
++| `server/prep_venv.sh`, `prep_docker.sh` | `ufw --force enable` altijd | ufw al actief → alleen 22/5050/5555 openzetten; ufw uit → ongemoeid (aanzetten met `UFW_ENABLE=1`) |
++| `server/herstel_op_server.sh` | OpenDNS + vast meteo-IP, repo in submap | alleen controle, repo-root = code-map |
++| `cicd/Jenkinsfile` | `APP_DIR=devnet` | `APP_DIR=.`, Script Path `cicd/Jenkinsfile` |
++| `server/diagnose_cml_free.sh` | – | **nieuw**, alleen lezen: netwerk, DNS, poorten + processen, Docker, ufw, iptables |
++| docs, README | 10.10.20.180, VPN, OpenDNS | `<ROUTER_IP>` (DHCP), uitleg CML Free. `TESTRESULTATEN.md` blijft het originele DevNet-verslag |
++
++## Eerste gebruik in CML Free
++
++```bash
++git clone https://github.com/MaeZinn/flask_deployement.git
++cd flask_deployement
++# 1. huidig DHCP-adres van router-1 (console: show ip interface brief)
++echo 'ROUTER_IP=192.168.113.133' > labvm/config.local.sh
++# 2. eerst kijken wat er al draait op de server (wijzigt niets)
++scp -P 2222 server/diagnose_cml_free.sh cisco@192.168.113.133:
++ssh -t -p 2222 cisco@192.168.113.133 bash diagnose_cml_free.sh
++# 3. SSH-sleutel, daarna deployen
++bash labvm/setup_ssh_key.sh
++bash labvm/deploy_venv.sh        # of: bash labvm/deploy_docker.sh
++sh labvm/test_e2e.sh 192.168.113.133 50505 55555
++```
++
++## Tests in CML Free
++
++| # | Test | Waar | Status |
++|---|---|---|---|
++| L1 | `bash -n` op alle scripts | laptop | OK (16/12/2026) |
++| L2 | Unit tests (`python -m unittest discover -s tests -v`) met de vaste versies | laptop | OK: `Ran 11 tests ... OK` |
++| L3 | Beide apps lokaal + `sh labvm/test_e2e.sh localhost 5050 5555` | laptop | OK: 13 geslaagd, 0 mislukt |
++| L4 | Topologie lab-YAML vergeleken met origineel | laptop | OK: identiek |
++| L5 | `config.sh` zonder ROUTER_IP stopt; met `config.local.sh` wordt het ingelezen | laptop | OK |
++| C1 | `diagnose_cml_free.sh` op ubuntu-te | server | nog uit te voeren |
++| C2 | `deploy_venv.sh` + `test_e2e.sh <ROUTER_IP> 50505 55555` | laptop → server | nog uit te voeren |
++| C3 | `deploy_docker.sh` + e2e + `test_persistentie.sh` | laptop → server | nog uit te voeren |
++| C4 | SSH (2222), NAT (`show ip nat translations`), DNS (`resolvectl status`) nog in orde na de deployment | router + server | nog uit te voeren |
+diff --git a/docs/DEMO_SPIEKBRIEF.md b/docs/DEMO_SPIEKBRIEF.md
+index 6726573..68d7590 100644
+--- a/docs/DEMO_SPIEKBRIEF.md
++++ b/docs/DEMO_SPIEKBRIEF.md
+@@ -2,32 +2,32 @@
+ 
+ ## Vooraf klaarzetten (30 min. op voorhand)
+ 
+-1. **CML-sandbox:** reserveer de sandbox, verbind de VPN en start het lab. Router-1 moet `10.10.20.180` hebben. Test met `ping 10.10.20.180` vanaf de laptop.
++1. **CML Free:** start het lab. Zoek het DHCP-adres van router-1 op (`show ip interface brief`, E0/0) = `<ROUTER_IP>` en zet het in `labvm/config.local.sh`. Test met `ping <ROUTER_IP>` vanaf de laptop.
+ 2. **Terminal 1 (Git Bash, laptop = LABVM):**
+    ```bash
+-   cd ~/infracloud-2026-2027/devnet && git pull
+-   bash labvm/setup_ssh_key.sh       # alleen als het een nieuwe sandbox is (1x wachtwoord)
++   cd ~/flask_deployement && git pull
++   bash labvm/setup_ssh_key.sh       # alleen bij een nieuw lab (1x wachtwoord)
+    bash labvm/deploy_docker.sh       # images al gebouwd, alles draait
+    bash labvm/status.sh              # alles groen?
+    ```
+-3. **Terminal 2:** SSH-sessie op de server: `ssh -p 2222 cisco@10.10.20.180`.
++3. **Terminal 2:** SSH-sessie op de server: `ssh -p 2222 cisco@<ROUTER_IP>`.
+ 4. **CML-tabblad:** console van router-1 (`enable`) en van client-1 (Alpine).
+-5. **Browser:** `http://10.10.20.180:50505` en `https://10.10.20.180:55555` (certificaatwaarschuwing al aanvaard), en de GitHub-repo.
++5. **Browser:** `http://<ROUTER_IP>:50505` en `https://<ROUTER_IP>:55555` (certificaatwaarschuwing al aanvaard), en de GitHub-repo.
+ 6. **Testaccount:** maak er één aan via `/signup` (bv. `demo` / `Geheim12345`).
+ 
+-> Nieuwe sandbox? Doe dan de sandbox-fixes uit de README: E0/0-adres en route op router-1, DNS (OpenDNS) en `/etc/hosts` voor open-meteo op ubuntu-te.
++> CML Free: geen sandbox-fixes nodig. E0/0 en de default route komen uit DHCP, DNS is 1.1.1.1 / 8.8.8.8. Wel: na een herstart kan `<ROUTER_IP>` veranderd zijn.
+ 
+ ## Volgorde van de demo (± 10 min.)
+ 
+ | # | Toon | Commando | Zeg |
+ |---|---|---|---|
+-| 1 | Repo | GitHub-pagina `devnet/` | "Alles om te installeren staat hier: code, templates, static, requirements met vaste versies, Dockerfiles, scripts." |
++| 1 | Repo | GitHub-pagina van `flask_deployement` | "Alles om te installeren staat hier: code, templates, static, requirements met vaste versies, Dockerfiles, scripts." |
+ | 2 | Router | `router-1# show running-config \| include nat` | "PAT overload geeft de server internet; Static PAT 50505→5050 en 55555→5555." |
+ | 3 | Deel 1 | `bash labvm/deploy_venv.sh` | "LABVM doet alleen ssh. Op de server: git pull, prep-script, backup, stoppen via PID, nohup-start, testen, commit vergelijken." |
+ | 4 | Processen | `bash labvm/status.sh` | "Hier zie je welke PID op welke poort luistert, de logs, en dezelfde commit als GitHub." |
+ | 5 | Deel 2 | `bash labvm/deploy_docker.sh` | "Dezelfde aanpak met images en containers; de 2e uitvoering geeft geen fout." |
+ | 6 | Docker | server: `sudo docker ps`, `sudo docker port flask-app`, `sudo docker volume ls` | "`-p` koppelt de serverpoort aan de containerpoort; EXPOSE is alleen documentatie." |
+-| 7 | Extern | `sh labvm/test_e2e.sh 10.10.20.180 50505 55555` | "13 tests via de router: beide apps en een geldige en ongeldige login." |
++| 7 | Extern | `sh labvm/test_e2e.sh <ROUTER_IP> 50505 55555` | "13 tests via de router: beide apps en een geldige en ongeldige login." |
+ | 8 | Persistentie | `bash labvm/show_db.sh` → `bash labvm/test_persistentie.sh` | "Het account overleeft een nieuwe deployment dankzij het volume flask_login_data." |
+ | 9 | Update | versie 1.1→1.2 in `flask_app/flask_app.py`, `git commit -am "versie 1.2" && git push`, `bash labvm/deploy_docker.sh`, browser verversen | "De wijziging komt via GitHub; de pip-laag kwam uit de cache." |
+ 
+@@ -38,7 +38,7 @@
+   - `nohup` laat het proces doorlopen na het sluiten van SSH.
+   - `&` zet het op de achtergrond.
+   - `$!` is de PID, die in `~/flask_data/run/<app>.pid` bewaard wordt.
+-- **Eén app stoppen:** `bash ~/infracloud-2026-2027/devnet/server/stop_venv.sh flask_app`. Opnieuw starten doe je met `start_venv.sh flask_app`.
++- **Eén app stoppen:** `bash ~/flask_deployement/server/stop_venv.sh flask_app`. Opnieuw starten doe je met `start_venv.sh flask_app`.
+ - **Container weg?**
+   - `sudo docker ps -a` toont ook gestopte containers.
+   - `sudo docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' flask-app` toont status en exitcode.
+@@ -69,33 +69,33 @@
+ | venv-app gekilled | `ss` toont 5050 niet | `bash server/start_venv.sh flask_app` |
+ | Pakket ontbreekt | log: `ModuleNotFoundError` | toevoegen aan `requirements.txt`, prep-script opnieuw / herbouwen |
+ 
+-## Alles in één keer (ook op een gewiste sandbox)
+-Op de LABVM (Ubuntu), eenmalig: `git clone https://github.com/Unluckydodo/infracloud-2026-2027.git`
++## Alles in één keer (ook op een nieuw lab)
++Op de LABVM (Ubuntu), eenmalig: `git clone https://github.com/MaeZinn/flask_deployement.git`
+ ```bash
+-cd ~/infracloud-2026-2027/devnet
++cd ~/flask_deployement
+ git pull
+ bash labvm/alles_uitvoeren.sh --pauze           # wacht op Enter na elke stap (handig tijdens de demo)
+ bash labvm/alles_uitvoeren.sh --met-volume-rm   # ook volume verwijderen + backup terugzetten
+ bash labvm/alles_uitvoeren.sh 10.10.20.181      # als router-1 een ander extern IP heeft
+ ```
+-Stap 0 maakt een gewiste of nieuwe sandbox automatisch klaar (`server/fix_sandbox.sh`):
+-- **server bereikbaar?** Zo niet: VPN, lab gestart en IP controleren.
++Stap 0 controleert de server (`server/fix_sandbox.sh`, in CML Free alleen controle):
++- **server bereikbaar?** Zo niet: lab gestart en het (DHCP-)IP van router-1 controleren.
+ - **SSH-sleutel:** een oude host-sleutel wordt vergeten. Staat er nog geen sleutel op de server, dan typ je één keer het wachtwoord van cisco.
+-- **DNS:** 1.1.1.1 en 8.8.8.8 zijn geblokkeerd in de sandbox, dus het script stelt OpenDNS in. Anders werken git clone, apt en pip niet.
++- **DNS:** in CML Free werken 1.1.1.1 en 8.8.8.8. Het script controleert dat alleen (github.com opzoeken) en wijzigt niets.
+ - **apt:** security.ubuntu.com wordt vervangen door archive.ubuntu.com.
+-- **Weer-API:** OpenDNS blokkeert api.open-meteo.com, dus het echte IP komt in /etc/hosts.
+-- **Geen router-regel voor 55555?** De login-app werkt dan via de standaard-NAT van het lab: https://10.10.20.180:8443 (router 8443 → server 443 → iptables → 5555). Het script toont dan ook de router-commando's voor 55555.
++- **Weer-API:** wordt gewoon via DNS gevonden; /etc/hosts blijft ongemoeid.
++- **Geen router-regel voor 55555?** De login-app werkt dan via de standaard-NAT van het lab: https://<ROUTER_IP>:8443 (router 8443 → server 443 → iptables → 5555). Het script toont dan ook de router-commando's voor 55555.
+ 
+ Daarna volgen de stappen: venv-deployment, test, Docker-deployment, test, persistentie, database tonen en status (± 4 minuten). Op het einde staat "ALLES GESLAAGD" en de twee URL's.
+ 
+ ## Lab verwijderd? Nieuw lab maken + alles installeren
+ ```bash
+-cd ~/infracloud-2026-2027/devnet
++cd ~/flask_deployement
+ git pull
+ bash labvm/nieuw_lab.sh            # of: bash labvm/nieuw_lab.sh --pauze
+ ```
+-1. Draait er al een lab op 10.10.20.180? Dan maakt het script geen nieuw lab en start het meteen `alles_uitvoeren.sh`.
+-2. Anders vraagt het je **CML-gebruiker en -wachtwoord** (van je sandbox-reservering) en een **nieuw wachtwoord voor cisco** in het lab. Je typt ze zelf; ze komen niet in git.
++1. Draait er al een lab op <ROUTER_IP>? Dan maakt het script geen nieuw lab en start het meteen `alles_uitvoeren.sh`.
++2. Anders vraagt het je **CML-gebruiker en -wachtwoord** (van je CML Free-installatie) en een **nieuw wachtwoord voor cisco** in het lab. Je typt ze zelf; ze komen niet in git.
+ 3. Het vult `lab/flask_lab.yaml` in met het IP, het wachtwoord, de SSH-sleutel van deze LABVM en het IP van de weer-API.
+ 4. Het importeert het lab in CML en start het: router-1 (NAT + Static PAT 2222/50505/55555/8080/8443), SW2, client-1 (Alpine) en ubuntu-te.
+ 5. Het wacht tot de server via de router bereikbaar is en voert daarna `alles_uitvoeren.sh` uit.
+diff --git a/docs/JENKINS_CICD.md b/docs/JENKINS_CICD.md
+index 5a8ed9e..ef6a602 100644
+--- a/docs/JENKINS_CICD.md
++++ b/docs/JENKINS_CICD.md
+@@ -19,7 +19,6 @@ Dit is lab 6.3.6 *Build a CI/CD Pipeline Using Jenkins*, toegepast op mijn eigen
+ 
+ Zo start je ze (in een venv met de requirements van beide apps):
+ ```bash
+-cd devnet
+ python -m unittest discover -s tests -v       # Resultaat: Ran 11 tests ... OK
+ ```
+ De weer-API wordt in de test vervangen door een vaste waarde (`mock.patch`), want een unit test mag niet van internet afhangen.
+@@ -28,9 +27,9 @@ De weer-API wordt in de test vervangen door een vaste waarde (`mock.patch`), wan
+ 
+ Waar: op een machine met Docker, dus LABVM/DEVASC VM of ubuntu-te in CML.
+ ```bash
+-cd ~/infracloud-2026-2027/devnet
++cd ~/flask_deployement
+ bash cicd/start_jenkins.sh                 # op LABVM: http://localhost:8080
+-HOSTPOORT=80 bash cicd/start_jenkins.sh    # op ubuntu-te: extern http://10.10.20.180:8080
++HOSTPOORT=80 bash cicd/start_jenkins.sh    # op ubuntu-te: extern http://<ROUTER_IP>:8080
+                                            # (router: Static PAT 8080 -> 10.123.0.254:80)
+ ```
+ Het script:
+@@ -48,9 +47,9 @@ Het script:
+ 2. Onder **Pipeline**:
+    - Definition: *Pipeline script from SCM*
+    - SCM: *Git*
+-   - Repository URL: `https://github.com/Unluckydodo/infracloud-2026-2027.git`
++   - Repository URL: `https://github.com/MaeZinn/flask_deployement.git`
+    - Branch: `*/main`
+-   - Script Path: `devnet/cicd/Jenkinsfile`
++   - Script Path: `cicd/Jenkinsfile`
+ 3. Klik **Save** en daarna **Build Now**.
+ 4. Bekijk het resultaat in de **Stage View** of in de **Console Output**.
+ 
+diff --git a/docs/TESTRESULTATEN.md b/docs/TESTRESULTATEN.md
+index c17bbfc..7c51c5f 100644
+--- a/docs/TESTRESULTATEN.md
++++ b/docs/TESTRESULTATEN.md
+@@ -1,5 +1,9 @@
+ # Testresultaten
+ 
++> **Let op:** de tabel hieronder is het **oorspronkelijke** verslag uit de DevNet-sandbox
++> (router 10.10.20.180) en is ongewijzigd overgenomen. De tests voor CML Free staan in
++> [CML_FREE.md](CML_FREE.md), deel "Tests in CML Free", en moeten nog uitgevoerd worden.
++
+ **Status op 15 december:**
+ - Tests 1–9 en 25 zijn lokaal uitgevoerd op de laptop (Windows, Git Bash, Python 3.13).
+ - Tests 11–23 zijn uitgevoerd in de DevNet CML-sandbox (nieuwe reservering, lab "Flask App 001": router 10.10.20.180, server ubuntu-te 10.123.0.254), met de scripts van deze repo, vanaf de laptop als LABVM.
+diff --git a/docs/UITLEG.md b/docs/UITLEG.md
+index ee0d18d..5ee2a18 100644
+--- a/docs/UITLEG.md
++++ b/docs/UITLEG.md
+@@ -1,24 +1,28 @@
+ # Uitleg: Automated Deployment of Flask Applications
+ 
++> **CML Free:** `<ROUTER_IP>` = het DHCP-adres van Ethernet0/0 van router-1 (bv. 192.168.113.133, niet vast).
++> De passages over de DevNet-sandbox (OpenDNS, vaste gateway 10.10.20.254, VPN) gelden niet meer in CML Free:
++> daar komt de default route uit DHCP en werkt DNS 1.1.1.1 / 8.8.8.8 gewoon. Zie [CML_FREE.md](CML_FREE.md).
++
+ Dit document is in eenvoudig Nederlands geschreven, zodat je alles live kan tonen en uitleggen.
+ 
+ **Afspraken in dit document:**
+-- `LABVM$` betekent: typ dit op LABVM of in Git Bash op je laptop, in de map `~/infracloud-2026-2027/devnet`.
+-- `server$` betekent: typ dit op ubuntu-te. Dat kan in de CML-console, of na `ssh -p 2222 cisco@10.10.20.180`.
++- `LABVM$` betekent: typ dit op LABVM of in Git Bash op je laptop, in de map `~/flask_deployement`.
++- `server$` betekent: typ dit op ubuntu-te. Dat kan in de CML-console, of na `ssh -p 2222 cisco@<ROUTER_IP>`.
+ - `router-1#` betekent: typ dit in de console van router-1.
+ 
+ **Je echte waarden:**
+ 
+ | Wat | Waarde |
+ |---|---|
+-| Router-1 extern IP (E0/0) | 10.10.20.180 (DevNet-sandbox, gateway 10.10.20.254) |
++| Router-1 extern IP (E0/0) | <ROUTER_IP> (CML Free: via DHCP, nu bv. 192.168.113.133, gateway 192.168.113.2) |
+ | Router-1 intern (E0/1) | 10.123.0.1/24 |
+ | Server ubuntu-te | 10.123.0.254, gebruiker `cisco` |
+ | Interne client | client-1 (Alpine) 10.123.0.253 |
+ | flask_app | server 5050, extern 50505 (HTTP) |
+ | flask_app_login | server 5555, extern 55555 (HTTPS) |
+ | SSH naar de server | extern 2222, server 22 |
+-| GitHub | https://github.com/Unluckydodo/infracloud-2026-2027 (map `devnet`) |
++| GitHub | https://github.com/MaeZinn/flask_deployement (inhoud van `devnet` in de root) |
+ 
+ ---
+ 
+@@ -31,7 +35,7 @@ Dit document is in eenvoudig Nederlands geschreven, zodat je alles live kan tone
+ 5. In deel 2 bouw ik met een Dockerfile per app een image, en start ik er een container van met `docker run`.
+ 6. Mijn scripts zijn opgesplitst: wat in `labvm/` staat, draait op LABVM en stuurt via SSH de scripts in `server/` aan, die op de server draaien.
+ 7. Elk script gebruikt `set -e`: bij een fout stopt het meteen, zodat er nooit een half geïnstalleerde app start.
+-8. Router-1 doet Dynamic NAT (PAT), zodat de server internet heeft (GitHub, apt, pip, Docker Hub), en Static PAT, zodat buitenstaanders de apps bereiken op 10.10.20.180:50505 en :55555.
++8. Router-1 doet Dynamic NAT (PAT), zodat de server internet heeft (GitHub, apt, pip, Docker Hub), en Static PAT, zodat buitenstaanders de apps bereiken op <ROUTER_IP>:50505 en :55555.
+ 9. De login-database staat buiten de code (venv) of in een Docker-volume, zodat accounts een nieuwe deployment overleven.
+ 10. Een wijziging (bv. "Versie 1.1" → "Versie 1.2") rol ik uit met `git commit`, `git push` en `bash labvm/deploy_docker.sh`, en ik bewijs het met `curl` en door de commit-ID's te vergelijken.
+ 
+@@ -40,15 +44,15 @@ Dit document is in eenvoudig Nederlands geschreven, zodat je alles live kan tone
+ ## 2. Netwerkpad (ASCII-schema)
+ 
+ ```
+- externe client (laptop/LABVM, via DevNet-VPN)
+-        |  http://10.10.20.180:50505
++ externe client (laptop/LABVM, in het netwerk van ext-conn-1)
++        |  http://<ROUTER_IP>:50505
+         v
+  +---------------------------- router-1 ----------------------------+
+- | E0/0 10.10.20.180  "ip nat outside"                              |
+- |   Static PAT: tcp 10.10.20.180:50505  <->  10.123.0.254:5050     |
+- |               tcp 10.10.20.180:55555  <->  10.123.0.254:5555     |
+- |               tcp 10.10.20.180:2222   <->  10.123.0.254:22       |
+- |   PAT overload (access-list): 10.123.0.0/24 -> 10.10.20.180:x    |
++ | E0/0 <ROUTER_IP>  "ip nat outside"                              |
++ |   Static PAT: tcp <ROUTER_IP>:50505  <->  10.123.0.254:5050     |
++ |               tcp <ROUTER_IP>:55555  <->  10.123.0.254:5555     |
++ |               tcp <ROUTER_IP>:2222   <->  10.123.0.254:22       |
++ |   PAT overload (access-list): 10.123.0.0/24 -> <ROUTER_IP>:x    |
+  | E0/1 10.123.0.1   "ip nat inside"                                |
+  +------------------------------------------------------------------+
+         |  bestemming nu 10.123.0.254:5050
+@@ -76,7 +80,7 @@ Dit document is in eenvoudig Nederlands geschreven, zodat je alles live kan tone
+   Test: `bash -c 'set -e; false; echo "dit zie je niet"'`. Je ziet niets en `echo $?` geeft `1`.
+ - **Twee mappen:**
+   - `labvm/` = de "afstandsbediening". Daar draaien alleen `ssh`, `scp`, `curl` en `git ls-remote`.
+-  - `server/` = het echte werk (apt, venv, pip, nohup, docker). Die scripts worden op de server uitgevoerd met `ssh ... "bash ~/infracloud-2026-2027/devnet/server/xxx.sh"`.
++  - `server/` = het echte werk (apt, venv, pip, nohup, docker). Die scripts worden op de server uitgevoerd met `ssh ... "bash ~/flask_deployement/server/xxx.sh"`.
+ - **`labvm/config.sh`**: alle IP's en poorten op één plaats. De andere scripts lezen het in met `source`.
+   - `ssh_srv` = ssh naar de server.
+   - `ssh_tty` = idem met `-t`, zodat `sudo` een wachtwoord kan vragen.
+@@ -115,7 +119,7 @@ Leest de PID, controleert met `kill -0` of het proces bestaat en doet dan `kill
+ 3. **Prep:** `ssh -t ... bash .../server/prep_venv.sh`.
+ 4. **Backup en stoppen:** eerst `backup_db.sh`, dan `stop_venv.sh all`, en daarna `stop_containers.sh`, want Docker-containers van deel 2 bezetten dezelfde poorten.
+ 5. **Starten:** `start_venv.sh flask_app` en `start_venv.sh flask_app_login`.
+-6. **Testen:** `curl` op de server (localhost) en van buitenaf (10.10.20.180:50505/55555). Daarna `git rev-parse HEAD` (server) vergelijken met `git ls-remote` (GitHub).
++6. **Testen:** `curl` op de server (localhost) en van buitenaf (<ROUTER_IP>:50505/55555). Daarna `git rev-parse HEAD` (server) vergelijken met `git ls-remote` (GitHub).
+ 
+ ### `server/prep_docker.sh`
+ 1. `mkdir -p ~/flask_data/{backup,logs}`.
+@@ -143,7 +147,7 @@ Leest de PID, controleert met `kill -0` of het proces bestaat en doet dan `kill
+   - `-d` = op de achtergrond.
+   - `--restart unless-stopped` = opnieuw starten na een crash of reboot, behalve als je hem zelf stopte.
+   - `-p SERVER:CONTAINER` = poortkoppeling.
+-- **Sandbox-extra:** `--add-host api.open-meteo.com:<IP>` als die naam in `/etc/hosts` staat (OpenDNS blokkeert hem).
++- **Sandbox-extra (niet nodig in CML Free):** `--add-host api.open-meteo.com:<IP>` alleen als die naam met de hand in `/etc/hosts` staat.
+ 
+ ### `server/backup_db.sh`
+ - Venv: `cp ~/flask_data/login/users.db ~/flask_data/backup/users_venv_<datum>.db`.
+@@ -254,11 +258,11 @@ Het image bevat alles (OS-laag, Python-versie, pakketten, code), dus het draait
+ - **Beide:** een SSH-server (voor de automatisering) en eventueel ufw.
+ 
+ **4. Hoe loopt het verkeer van een externe client tot de Flask-app in een container?**
+-1. De client verbindt naar 10.10.20.180:50505.
++1. De client verbindt naar <ROUTER_IP>:50505.
+ 2. Router-1 (E0/0 outside) vindt de Static PAT-regel en vertaalt de bestemming naar 10.123.0.254:5050. Hij stuurt het pakket via E0/1 (inside) naar de server.
+ 3. Op de server stuurt Docker (`-p 5050:5050`, met iptables/docker-proxy) het door naar de container (172.17.0.x:5050).
+ 4. Flask luistert daar op 0.0.0.0:5050.
+-5. Het antwoord gaat dezelfde weg terug, en de router vertaalt het bronadres terug naar 10.10.20.180:50505.
++5. Het antwoord gaat dezelfde weg terug, en de router vertaalt het bronadres terug naar <ROUTER_IP>:50505.
+ 
+ **5. Welke methode kies je om meerdere apps op meerdere servers te deployen?**
+ Docker. Je bouwt één keer een image en start het overal identiek. Je hebt per server alleen Docker nodig, geen Python-versies of pakketten per app. Poorten, volumes en instellingen geef je mee bij `docker run`. Voor tien servers zou je de images in een registry zetten (bv. Docker Hub), zodat de servers ze met `docker pull` ophalen in plaats van zelf te bouwen. Met een script, zoals mijn `deploy_docker.sh` in een lus over de servers, rol je alles uit.
+@@ -318,8 +322,8 @@ server$ sudo docker logs --tail 20 flask-app                    # Docker
+ #### 3. Waar staat je script en welke rechten heeft het (`ls -l`)? Hoe voer je het uit zonder uitvoerrecht? Verschil tussen `./script.sh` en `bash script.sh`?
+ **(a)**
+ ```bash
+-server$ ls -l ~/infracloud-2026-2027/devnet/server/
+-server$ cp ~/infracloud-2026-2027/devnet/server/status_server.sh ~/test.sh   # testkopie
++server$ ls -l ~/flask_deployement/server/
++server$ cp ~/flask_deployement/server/status_server.sh ~/test.sh   # testkopie
+ server$ ls -l ~/test.sh ; ~/test.sh          # -rw-r--r-- -> "Permission denied"
+ server$ bash ~/test.sh                       # werkt WEL zonder x-recht
+ server$ chmod u+x ~/test.sh ; ls -l ~/test.sh ; ~/test.sh    # -rwxr--r-- -> werkt nu ook zo
+@@ -335,14 +339,14 @@ server$ rm ~/test.sh
+ #### 4. Hoe maak je de poort van een venv-app vrij voor Docker zonder de andere app te onderbreken? Daarna de beginsituatie herstellen.
+ **(a)**
+ ```bash
+-server$ bash ~/infracloud-2026-2027/devnet/server/stop_venv.sh flask_app
++server$ bash ~/flask_deployement/server/stop_venv.sh flask_app
+ server$ sudo ss -lntp | grep -E ':(5050|5555) '             # 5050 vrij, 5555 draait nog
+-server$ cd ~/infracloud-2026-2027/devnet && sudo docker build -t flask-app-image flask_app
++server$ cd ~/flask_deployement && sudo docker build -t flask-app-image flask_app
+ server$ sudo docker run -d --name flask-app -p 5050:5050 flask-app-image
+ server$ curl -s localhost:5050/health ; curl -sk https://localhost:5555/health
+ # herstellen:
+ server$ sudo docker rm -f flask-app
+-server$ bash ~/infracloud-2026-2027/devnet/server/start_venv.sh flask_app
++server$ bash ~/flask_deployement/server/start_venv.sh flask_app
+ ```
+ 
+ **(b)** Na de stop staat alleen 5555 nog in `ss`. Daarna antwoorden beide apps.
+@@ -354,7 +358,7 @@ server$ bash ~/infracloud-2026-2027/devnet/server/start_venv.sh flask_app
+ #### 5. Genereer een HTTP-aanvraag en zoek die terug in de serverlog. Hoe komen foutmeldingen in hetzelfde bestand?
+ **(a)**
+ ```bash
+-LABVM$ curl -s http://10.10.20.180:50505/time > /dev/null
++LABVM$ curl -s http://<ROUTER_IP>:50505/time > /dev/null
+ server$ grep '/time' ~/flask_data/logs/flask_app.log | tail -1      # venv
+ server$ sudo docker logs flask-app 2>&1 | grep '/time' | tail -1    # Docker
+ ```
+@@ -368,7 +372,7 @@ server$ sudo docker logs flask-app 2>&1 | grep '/time' | tail -1    # Docker
+ ### GitHub en Python venv
+ 
+ #### 6. Welke bestanden heeft iemand nodig om je apps op een nieuwe server te installeren?
+-**(a)** Toon op GitHub `devnet/README.md`, `flask_app/` (`flask_app.py`, `templates/`, `static/`, `requirements.txt`, `Dockerfile`) en `flask_app_login/` (idem).
++**(a)** Toon op GitHub `README.md`, `flask_app/` (`flask_app.py`, `templates/`, `static/`, `requirements.txt`, `Dockerfile`) en `flask_app_login/` (idem).
+ 
+ **(b)** Alle bestanden staan erin. Er staat geen `venv/`, `*.db` of `secret_key` in.
+ 
+@@ -379,10 +383,10 @@ server$ sudo docker logs flask-app 2>&1 | grep '/time' | tail -1    # Docker
+ #### 7. Code de eerste keer ophalen versus een bestaande kopie bijwerken. Toon welke commit op de server staat en vergelijk met GitHub.
+ **(a)**
+ ```bash
+-server$ git clone https://github.com/Unluckydodo/infracloud-2026-2027.git   # eerste keer
++server$ git clone https://github.com/MaeZinn/flask_deployement.git   # eerste keer
+ server$ git -C ~/infracloud-2026-2027 pull                                    # daarna
+ server$ git -C ~/infracloud-2026-2027 rev-parse HEAD
+-LABVM$ git ls-remote https://github.com/Unluckydodo/infracloud-2026-2027.git refs/heads/main
++LABVM$ git ls-remote https://github.com/MaeZinn/flask_deployement.git refs/heads/main
+ LABVM$ bash labvm/status.sh        # eerste blok vergelijkt ze automatisch
+ ```
+ 
+@@ -413,9 +417,9 @@ server$ ~/venvs/flask_app/bin/python -c "import sys, flask; print(sys.executable
+ #### 9. Hoe installeert je script de dependencies? Hoe herken je een ontbrekende module?
+ **(a)**
+ ```bash
+-server$ grep pip ~/infracloud-2026-2027/devnet/server/prep_venv.sh
++server$ grep pip ~/flask_deployement/server/prep_venv.sh
+ server$ ~/venvs/flask_app/bin/python -m pip list | grep -i -E 'flask|requests'
+-server$ python3 -m venv /tmp/leeg && /tmp/leeg/bin/python ~/infracloud-2026-2027/devnet/flask_app/flask_app.py
++server$ python3 -m venv /tmp/leeg && /tmp/leeg/bin/python ~/flask_deployement/flask_app/flask_app.py
+ ```
+ 
+ **(b)** De laatste regel geeft `ModuleNotFoundError: No module named 'requests'`.
+@@ -439,7 +443,7 @@ LABVM$ cat flask_app_login/.dockerignore ; cat .gitignore
+ ### Scripting en automatisering
+ 
+ #### 11. Voer het prep-script opnieuw uit. Wat gebeurt er met bestaande mappen, de venv en de pakketten?
+-**(a)** `server$ bash ~/infracloud-2026-2027/devnet/server/prep_venv.sh` (twee keer na elkaar)
++**(a)** `server$ bash ~/flask_deployement/server/prep_venv.sh` (twee keer na elkaar)
+ 
+ **(b)** "alles is al aanwezig", "venv bestaat al", "sleutel bestaat al", en geen fouten.
+ 
+@@ -458,7 +462,7 @@ Een script dat je zonder schade meermaals kan draaien, noemt men *idempotent*.
+ **(b)** Je ziet de blokken "===== 1." tot "===== 6." en op het einde "OK: de server draait de laatste versie van GitHub".
+ 
+ **(c)**
+-- **Lokaal:** `ssh`, `scp`, `curl` naar 10.10.20.180 en `git ls-remote`.
++- **Lokaal:** `ssh`, `scp`, `curl` naar <ROUTER_IP> en `git ls-remote`.
+ - **Op de server:** alles binnen de aanhalingstekens van `ssh_srv "..."`/`ssh_tty "..."`. Dat zijn `git pull`, de scripts in `server/` (apt, venv, pip, nohup, docker build en run) en `curl localhost`.
+ 
+ **(d)** *Waarom `ssh -t` bij sommige stappen?* `-t` geeft een terminal, zodat `sudo` het wachtwoord kan vragen.
+@@ -479,7 +483,7 @@ LABVM$ bash -c 'false; echo "zonder set -e zie je dit WEL"'
+ #### 14. Hoe start je script de app op de achtergrond en bewaart het de PID? Wat gebeurt er na `deactivate` en na het sluiten van SSH?
+ **(a)**
+ ```bash
+-server$ grep -n 'nohup\|\$!' ~/infracloud-2026-2027/devnet/server/start_venv.sh
++server$ grep -n 'nohup\|\$!' ~/flask_deployement/server/start_venv.sh
+ server$ cat ~/flask_data/run/flask_app.pid ; ps -p $(cat ~/flask_data/run/flask_app.pid)
+ # SSH sluiten, opnieuw inloggen, opnieuw ps -> proces leeft nog
+ ```
+@@ -520,14 +524,14 @@ router-1# show ip route
+ **(b)**
+ - De ping lukt, en `HTTP/2 200` voor GitHub.
+ - De server heeft `default via 10.123.0.1`.
+-- De router heeft `S* 0.0.0.0/0 via 10.10.20.254` en de overload-regel.
++- De router heeft een default route uit DHCP (`S* 0.0.0.0/0 [254/0] via 192.168.113.2`) en de overload-regel.
+ 
+ **(c)** Vijf zaken zorgen samen voor internet op de server:
+ - de gateway van de server = router-1 E0/1 (10.123.0.1);
+-- de default route op de router naar 10.10.20.254;
++- de default route op de router (uit de DHCP-lease van E0/0);
+ - `ip nat inside` op E0/1 en `ip nat outside` op E0/0;
+-- de PAT-overload-regel: alle interne adressen delen 10.10.20.180;
+-- DNS op de server: OpenDNS 208.67.222.222, omdat de sandbox andere DNS blokkeert.
++- de PAT-overload-regel: alle interne adressen delen <ROUTER_IP>;
++- DNS op de server: 1.1.1.1 en 8.8.8.8 (systemd-resolved, stub 127.0.0.53).
+ 
+ **(d)** *Waarom is PAT nodig?* 10.123.0.0/24 is een privénetwerk dat op internet niet gerouteerd wordt. De router vervangt het bronadres door zijn eigen extern adres.
+ 
+@@ -540,42 +544,42 @@ router-1# show ip nat statistics
+ ```
+ 
+ **(b)**
+-- Translations: regels zoals `icmp 10.10.20.180:5  10.123.0.254:5  8.8.8.8:5  8.8.8.8:5` en `tcp 10.10.20.180:1035  10.123.0.254:44312  140.82.121.4:443`, plus de 3 vaste static-regels.
++- Translations: regels zoals `icmp <ROUTER_IP>:5  10.123.0.254:5  8.8.8.8:5  8.8.8.8:5` en `tcp <ROUTER_IP>:1035  10.123.0.254:44312  140.82.121.4:443`, plus de 3 vaste static-regels.
+ - Statistics: het aantal "Total active translations", stijgende "Hits", en "Outside interfaces: Ethernet0/0" / "Inside interfaces: Ethernet0/1".
+ 
+-**(c)** Kolommen van links naar rechts: Inside global (extern adres en poort) – Inside local (server) – Outside local – Outside global (bestemming). Bij PAT krijgt elke verbinding een eigen poort op 10.10.20.180, zo weet de router welk antwoord naar wie moet.
++**(c)** Kolommen van links naar rechts: Inside global (extern adres en poort) – Inside local (server) – Outside local – Outside global (bestemming). Bij PAT krijgt elke verbinding een eigen poort op <ROUTER_IP>, zo weet de router welk antwoord naar wie moet.
+ 
+ **(d)** *Verschil static/dynamic in de tabel?* Static-regels blijven altijd staan. Dynamische regels verdwijnen na een time-out.
+ 
+ #### 18. Open beide apps vanaf een externe client. Waarom kunnen externe en interne poort verschillen?
+-**(a)** Open in de browser van de laptop (met VPN) `http://10.10.20.180:50505` en `https://10.10.20.180:55555`. Of:
++**(a)** Open in de browser van de laptop `http://<ROUTER_IP>:50505` en `https://<ROUTER_IP>:55555`. Of:
+ ```bash
+-LABVM$ sh labvm/test_e2e.sh 10.10.20.180 50505 55555
++LABVM$ sh labvm/test_e2e.sh <ROUTER_IP> 50505 55555
+ ```
+ 
+ **(b)** De pagina met "flask_app — Versie 1.1" en de loginpagina. In de test: 13 geslaagd.
+ 
+-**(c)** Static PAT vertaalt niet alleen het IP-adres maar ook de poort. De client kent alleen 10.10.20.180:50505, de router maakt er 10.123.0.254:5050 van. In CML is 5050 extern gereserveerd, daarom 50505. Zo kan je ook meerdere interne servers met dezelfde poort achter één extern IP zetten.
++**(c)** Static PAT vertaalt niet alleen het IP-adres maar ook de poort. De client kent alleen <ROUTER_IP>:50505, de router maakt er 10.123.0.254:5050 van. In CML is 5050 extern gereserveerd, daarom 50505. Zo kan je ook meerdere interne servers met dezelfde poort achter één extern IP zetten.
+ 
+-**(d)** *Waarom werkt 10.123.0.254:5050 niet vanaf de laptop?* Dat is een privé-adres achter de router. De laptop heeft er geen route naartoe, alleen naar 10.10.20.180.
++**(d)** *Waarom werkt 10.123.0.254:5050 niet vanaf de laptop?* Dat is een privé-adres achter de router. De laptop heeft er geen route naartoe, alleen naar <ROUTER_IP>.
+ 
+ #### 19. Volg één externe aanvraag tot in de container. Welke adressen en poorten gebruikt elke stap?
+ **(a)**
+ ```bash
+-LABVM$ curl -s http://10.10.20.180:50505/health
++LABVM$ curl -s http://<ROUTER_IP>:50505/health
+ router-1# show ip nat translations | include 50505
+ server$ sudo docker port flask-app ; sudo docker inspect -f '{{.NetworkSettings.IPAddress}}' flask-app
+ server$ sudo docker logs --tail 3 flask-app
+ ```
+ 
+ **(b)**
+-- `tcp 10.10.20.180:50505  10.123.0.254:5050  <laptop-IP>:<poort>`
++- `tcp <ROUTER_IP>:50505  10.123.0.254:5050  <laptop-IP>:<poort>`
+ - `5050/tcp -> 0.0.0.0:5050`
+ - `172.17.0.2`
+ - Een logregel `"GET /health HTTP/1.1" 200`.
+ 
+ **(c)**
+-1. Laptop (bv. 192.168.x.x:51234) → 10.10.20.180:50505.
++1. Laptop (bv. 192.168.x.x:51234) → <ROUTER_IP>:50505.
+ 2. De router vertaalt de bestemming naar 10.123.0.254:5050.
+ 3. Docker (`-p 5050:5050`) → 172.17.0.2:5050.
+ 4. Flask op 0.0.0.0:5050 antwoordt, en de weg terug wordt omgekeerd vertaald.
+@@ -592,7 +596,7 @@ router-1(config)# end
+ router-1# write memory
+ ```
+ ```bash
+-LABVM$ curl -s http://10.10.20.180:50600/health ; curl -sk https://10.10.20.180:55555/health
++LABVM$ curl -s http://<ROUTER_IP>:50600/health ; curl -sk https://<ROUTER_IP>:55555/health
+ LABVM$ EXT_APP_PORT=50600 bash labvm/status.sh
+ ```
+ 
+@@ -621,7 +625,7 @@ LABVM$ diff flask_app/Dockerfile flask_app_login/Dockerfile
+ #### 22. Hoe controleert je script of Docker geïnstalleerd is en of de service werkt?
+ **(a)**
+ ```bash
+-server$ grep -n 'command -v docker\|systemctl\|docker info\|hello-world' ~/infracloud-2026-2027/devnet/server/prep_docker.sh
++server$ grep -n 'command -v docker\|systemctl\|docker info\|hello-world' ~/flask_deployement/server/prep_docker.sh
+ server$ command -v docker ; systemctl is-active docker ; sudo docker run --rm hello-world
+ ```
+ 
+@@ -690,7 +694,7 @@ server$ sudo ufw status                                    # 4. firewall laat 50
+ client-1$ curl -s http://10.123.0.254:5050/health          # 5. vanaf de interne client
+ router-1# show ip nat translations | include 5050          # 6. Static PAT-regel aanwezig?
+ router-1# show ip interface brief ; show ip route          # 7. interfaces up, route ok?
+-LABVM$ curl -s http://10.10.20.180:50505/health            # 8. extern
++LABVM$ curl -s http://<ROUTER_IP>:50505/health            # 8. extern
+ ```
+ 
+ **(b)** De eerste stap die faalt, wijst de oorzaak aan.
+@@ -728,10 +732,10 @@ server$ sudo docker logs flask-app | tail
+ LABVM$ sed -i 's/APP_VERSION = "1.1"/APP_VERSION = "1.2"/' flask_app/flask_app.py
+ LABVM$ git commit -am "flask_app versie 1.2" && git push
+ LABVM$ bash labvm/deploy_docker.sh
+-LABVM$ curl -s http://10.10.20.180:50505/health
++LABVM$ curl -s http://<ROUTER_IP>:50505/health
+ LABVM$ bash labvm/status.sh | head -8          # commit server = GitHub
+ ```
+-Ververs daarna de browser op `http://10.10.20.180:50505`.
++Ververs daarna de browser op `http://<ROUTER_IP>:50505`.
+ 
+ **(b)**
+ - `"version":"1.2"`.
+@@ -746,11 +750,11 @@ Ververs daarna de browser op `http://10.10.20.180:50505`.
+ #### 29. Toon met testresultaten dat beide apps intern en extern werken. Hoe controleer je de login (geldig en ongeldig)?
+ **(a)**
+ ```bash
+-LABVM$ sh labvm/test_e2e.sh 10.10.20.180 50505 55555       # extern
++LABVM$ sh labvm/test_e2e.sh <ROUTER_IP> 50505 55555       # extern
+ client-1$ sh test_e2e.sh 10.123.0.254                      # intern (Alpine; eerst apk add curl)
+-LABVM$ curl -sk -F username=demo -F password=Geheim12345 https://10.10.20.180:55555/signup/v2
+-LABVM$ curl -sk -F username=demo -F password=Geheim12345 https://10.10.20.180:55555/login/v2
+-LABVM$ curl -sk -F username=demo -F password=fout        https://10.10.20.180:55555/login/v2
++LABVM$ curl -sk -F username=demo -F password=Geheim12345 https://<ROUTER_IP>:55555/signup/v2
++LABVM$ curl -sk -F username=demo -F password=Geheim12345 https://<ROUTER_IP>:55555/login/v2
++LABVM$ curl -sk -F username=demo -F password=fout        https://<ROUTER_IP>:55555/login/v2
+ ```
+ Zie ook `docs/TESTRESULTATEN.md`.
+ 
+diff --git a/lab/flask_lab.yaml b/lab/flask_lab.yaml
+index d52300d..37ddcc7 100644
+--- a/lab/flask_lab.yaml
++++ b/lab/flask_lab.yaml
+@@ -24,10 +24,10 @@ nodes:
+       username cisco privilege 15 secret __WACHTWOORD__
+       no ip domain lookup
+       !
+-      ! Ethernet0/0 = buitenkant (DevNet-netwerk 10.10.20.0/24)
++      ! Ethernet0/0 = buitenkant (CML Free: adres + default route via DHCP)
+       interface Ethernet0/0
+-       description naar DevNet (extern)
+-       ip address __ROUTER_IP__ 255.255.255.0
++       description naar ext-conn-1 (extern, DHCP)
++       ip address dhcp
+        ip nat outside
+        no shutdown
+       !
+@@ -50,7 +50,7 @@ nodes:
+       ip nat inside source static tcp 10.123.0.254 80 interface Ethernet0/0 8080
+       ip nat inside source static tcp 10.123.0.254 443 interface Ethernet0/0 8443
+       !
+-      ip route 0.0.0.0 0.0.0.0 10.10.20.254
++      ! Default route: komt automatisch mee met "ip address dhcp" (geen vaste gateway)
+       !
+       line con 0
+        logging synchronous
+@@ -134,9 +134,9 @@ nodes:
+           netmask 255.255.255.0
+           gateway 10.123.0.1
+       EOF
+-      # 1.1.1.1 en 8.8.8.8 zijn geblokkeerd in de DevNet-sandbox -> OpenDNS
+-      echo "nameserver 208.67.222.222" > /etc/resolv.conf
+-      echo "nameserver 208.67.220.220" >> /etc/resolv.conf
++      # CML Free: publieke DNS werkt rechtstreeks
++      echo "nameserver 1.1.1.1" > /etc/resolv.conf
++      echo "nameserver 8.8.8.8" >> /etc/resolv.conf
+       lbu commit -d "netwerk"
+       rc-service networking restart
+     interfaces:
+@@ -165,7 +165,7 @@ nodes:
+       ssh_authorized_keys:
+         - __SSH_PUBLIC_KEY__
+       write_files:
+-        # vast IP + OpenDNS (1.1.1.1 en 8.8.8.8 zijn geblokkeerd in de sandbox)
++        # vast IP + publieke DNS (CML Free: 1.1.1.1 en 8.8.8.8 werken)
+         - path: /etc/netplan/99-lab-static.yaml
+           permissions: '0600'
+           content: |
+@@ -179,16 +179,13 @@ nodes:
+                     - to: default
+                       via: 10.123.0.1
+                   nameservers:
+-                    addresses: [208.67.222.222, 208.67.220.220]
+-        # OpenDNS blokkeert de weer-API -> vast IP
++                    addresses: [1.1.1.1, 8.8.8.8]
+         - path: /etc/hosts
+           content: |
+             127.0.0.1 localhost
+             127.0.1.1 ubuntu-te
+-            __METEO_IP__ api.open-meteo.com
+       runcmd:
+         - netplan apply
+-        - sed -i 's#http://security.ubuntu.com#http://archive.ubuntu.com#g' /etc/apt/sources.list.d/ubuntu.sources
+     interfaces:
+       - id: i0
+         label: ens2
+@@ -220,7 +217,7 @@ links:
+     i2: i3
+     label: ubuntu-te <-> SW2-e0/3
+ lab:
+-  title: Flask App devnet (automatisch)
++  title: Flask App (CML Free)
+   description: router-1 (NAT + Static PAT), SW2, client-1 (Alpine) en ubuntu-te (server voor flask_app en flask_app_login)
+-  notes: Gemaakt door labvm/nieuw_lab.sh uit lab/flask_lab.yaml
++  notes: Gemaakt door labvm/nieuw_lab.sh uit lab/flask_lab.yaml (aangepast voor CML Free; topologie ongewijzigd)
+   version: 0.2.2
+diff --git a/labvm/alles_uitvoeren.sh b/labvm/alles_uitvoeren.sh
+index 59133aa..a0cacde 100644
+--- a/labvm/alles_uitvoeren.sh
++++ b/labvm/alles_uitvoeren.sh
+@@ -2,13 +2,14 @@
+ # ============================================================
+ # alles_uitvoeren.sh - de volledige demo met één commando, ook op een
+ #                      gewiste of nieuwe sandbox
+-# Waar:   LABVM (Ubuntu), in de map devnet van de repo
++# Waar:   LABVM (Ubuntu), in de root van de repo flask_deployement
+ # Start:  bash labvm/alles_uitvoeren.sh                  -> alles na elkaar
+ #         bash labvm/alles_uitvoeren.sh --pauze          -> wacht op Enter na elke stap
+ #         bash labvm/alles_uitvoeren.sh --met-volume-rm  -> ook volume verwijderen + backup terug
+-#         bash labvm/alles_uitvoeren.sh 10.10.20.181     -> ander extern IP van de router
++#         bash labvm/alles_uitvoeren.sh 192.168.113.133  -> extern IP van router-1 (DHCP!)
++#         (zonder IP: ROUTER_IP uit labvm/config.local.sh of de omgeving)
+ # Stappen:
+-#   0. Voorbereiding: server bereikbaar? SSH-sleutel? DNS en weer-API in orde?
++#   0. Voorbereiding: server bereikbaar? SSH-sleutel? DNS in orde? (alleen controle)
+ #   1. Deel 1: deployment met venv          (deploy_venv.sh)
+ #   2. Deel 1: testen van buitenaf          (test_e2e.sh, 13 tests)
+ #   3. Deel 2: deployment met Docker        (deploy_docker.sh)
+@@ -20,7 +21,7 @@
+ # ============================================================
+ set -e
+ 
+-# Altijd vanuit de map devnet werken, waar je het script ook start
++# Altijd vanuit de root van de repo werken, waar je het script ook start
+ cd "$(dirname "$0")/.."
+ 
+ PAUZE=0
+@@ -62,9 +63,9 @@ stap "0/7  Voorbereiding (sandbox mag volledig gewist zijn)"
+ titel "0a. Is de server bereikbaar op $SERVER:$SSH_PORT?"
+ if ! timeout 5 bash -c "echo > /dev/tcp/$SERVER/$SSH_PORT" 2>/dev/null; then
+     echo "      FOUT: geen verbinding. Controleer:"
+-    echo "      - staat de VPN naar de DevNet-sandbox aan?"
+-    echo "      - is het lab in CML gestart (router-1 en ubuntu-te groen)?"
+-    echo "      - is $SERVER het externe IP van router-1? (anders: bash $0 <IP>)"
++    echo "      - is het lab in CML Free gestart (router-1 en ubuntu-te groen)?"
++    echo "      - is $SERVER het HUIDIGE externe IP van router-1? Het komt via DHCP en kan"
++    echo "        veranderen: 'show ip interface brief' op router-1, dan: bash $0 <IP>"
+     exit 1
+ fi
+ echo "      OK"
+@@ -76,7 +77,7 @@ if UIT=$(ssh_test); then
+     echo "      OK: sleutel werkt al"
+ else
+     if echo "$UIT" | grep -q "IDENTIFICATION HAS CHANGED"; then
+-        # nieuwe sandbox = nieuwe server = nieuwe host-sleutel -> oude vergeten
++        # nieuw lab = nieuwe server = nieuwe host-sleutel -> oude vergeten
+         echo "      nieuwe server: oude host-sleutel verwijderen uit known_hosts"
+         ssh-keygen -R "[$SERVER]:$SSH_PORT" >/dev/null 2>&1
+     fi
+@@ -87,16 +88,18 @@ else
+     echo "      OK: inloggen zonder wachtwoord werkt"
+ fi
+ 
+-titel "0c. Sandbox in orde brengen (DNS, apt, weer-API, poort 443)"
+-# Het IP van de weer-API opzoeken op de LABVM (hier werkt DNS wel normaal)
+-METEO_IP=$(getent ahostsv4 api.open-meteo.com 2>/dev/null | awk 'NR==1{print $1}' || true)
+-# lukt niet (bv. DNS van de VPN)? -> publieke DNS-server 1.1.1.1 vragen
+-[ -n "$METEO_IP" ] || METEO_IP=$(nslookup api.open-meteo.com 1.1.1.1 2>/dev/null | tr -d '\r' \
+-    | awk '/^Name:/{f=1} f' | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' | head -1 || true)
+-[ -n "$METEO_IP" ] || METEO_IP=188.40.99.226     # laatst gekende adres (december 2026)
+-echo "      api.open-meteo.com = ${METEO_IP:-niet gevonden}"
++titel "0c. Server controleren (cloud-init, DNS, apt, weer-API)"
++# CML Free: DNS (1.1.1.1 / 8.8.8.8) werkt gewoon -> geen vast IP voor de weer-API
++# en geen iptables-omleiding van poort 443. Alleen controleren.
++# Wil je toch de oude omleiding 443 -> 5555 (router 8443)? Zet dan FIX_OPTIES=--redirect-443
+ scp -q -o StrictHostKeyChecking=accept-new -P "$SSH_PORT" server/fix_sandbox.sh "$SSH_USER@$SERVER:fix_sandbox.sh"
+-ssh_tty "bash ~/fix_sandbox.sh $METEO_IP --redirect-443"
++ssh_tty "bash ~/fix_sandbox.sh ${FIX_OPTIES:-}"
++
++titel "0d. Wie gebruikt de poorten 5050 en 5555 al op de server?"
++# In CML Free draaien er al Python-apps op 5050/5555. Zijn dat GEEN apps van
++# deze scripts (geen PID-bestand, geen container), dan stopt start_venv.sh
++# netjes met uitleg in plaats van ze zomaar af te sluiten.
++ssh_tty "sudo ss -lntp | grep -E ':(5050|5555) ' || echo '      poorten 5050 en 5555 zijn vrij'"
+ 
+ # ------------------------------------------------------------
+ stap "1/7  Deel 1 - deployment met venv"
+@@ -108,8 +111,8 @@ if curl -sk -m 10 -o /dev/null "https://$ROUTER_IP:$EXT_LOGIN_PORT/health"; then
+ elif curl -sk -m 10 -o /dev/null "https://$ROUTER_IP:8443/health"; then
+     export EXT_LOGIN_PORT=8443
+     echo "      LET OP: router-1 heeft nog geen regel voor 55555."
+-    echo "      De login-app werkt nu via de standaard-NAT van het lab: https://$ROUTER_IP:8443"
+-    echo "      (8443 -> server 443 -> 5555). Voor 55555 typ je op de console van router-1:"
++    echo "      De login-app werkt nu via https://$ROUTER_IP:8443 (8443 -> server 443 -> 5555,"
++    echo "      alleen met FIX_OPTIES=--redirect-443). Voor 55555 typ je op de console van router-1:"
+     echo "        enable"
+     echo "        configure terminal"
+     echo "        ip nat inside source static tcp 10.123.0.254 5555 interface Ethernet0/0 55555"
+diff --git a/labvm/config.sh b/labvm/config.sh
+index 79eb4bc..fb07131 100644
+--- a/labvm/config.sh
++++ b/labvm/config.sh
+@@ -3,31 +3,51 @@
+ # config.sh - gemeenschappelijke instellingen voor alle LABVM-scripts
+ # Waar:  LABVM (of je laptop met Git Bash). Wordt NIET apart gestart,
+ #        maar ingelezen door de andere scripts met:  source config.sh
+-# Aanpassen: hier, of tijdelijk via een omgevingsvariabele, bv.
+-#        SERVER=10.123.0.254 SSH_PORT=22 bash labvm/deploy_venv.sh
++# Aanpassen: hier, in labvm/config.local.sh (staat NIET in git), of tijdelijk
++#        via een omgevingsvariabele, bv.
++#        ROUTER_IP=192.168.113.133 bash labvm/deploy_venv.sh
++#
++# CML Free: router-1 krijgt zijn externe adres (Ethernet0/0) via DHCP.
++# Dat adres is NIET vast. Opzoeken op de console van router-1:
++#        show ip interface brief | include Ethernet0/0
++# en dan bv. in labvm/config.local.sh zetten:
++#        ROUTER_IP=192.168.113.133
+ # ============================================================
+ 
++# --- Lokale instellingen (niet in git): bv. ROUTER_IP=... ---
++CONFIG_LOCAL="$(dirname "${BASH_SOURCE[0]}")/config.local.sh"
++[ -f "$CONFIG_LOCAL" ] && source "$CONFIG_LOCAL"
++
++# --- Router-1: extern IP (DHCP!) en externe poorten (Static PAT) ---
++ROUTER_IP="${ROUTER_IP:-}"
++if [ -z "$ROUTER_IP" ]; then
++    echo "FOUT: ROUTER_IP is niet ingesteld." >&2
++    echo "      router-1 krijgt zijn externe adres via DHCP (CML Free), dus er is geen vaste waarde." >&2
++    echo "      Zoek het op met 'show ip interface brief' op router-1 (Ethernet0/0) en doe dan:" >&2
++    echo "        echo 'ROUTER_IP=<adres>' > labvm/config.local.sh" >&2
++    echo "      of start het script met  ROUTER_IP=<adres> bash labvm/..." >&2
++    exit 1      # stopt het script dat config.sh inleest
++fi
++EXT_APP_PORT="${EXT_APP_PORT:-50505}"       # extern -> server 5050 (flask_app)
++EXT_LOGIN_PORT="${EXT_LOGIN_PORT:-55555}"   # extern -> server 5555 (flask_app_login)
++
+ # --- Hoe bereik ik de CML-server (ubuntu-te)? ---
+-# In de DevNet-sandbox via de router: Static PAT 10.10.20.180:2222 -> 10.123.0.254:22
++# Via de router: Static PAT <ROUTER_IP>:2222 -> 10.123.0.254:22
+ # Zit LABVM rechtstreeks in het LAN: SERVER=10.123.0.254 en SSH_PORT=22
+-SERVER="${SERVER:-10.10.20.180}"
++SERVER="${SERVER:-$ROUTER_IP}"
+ SSH_PORT="${SSH_PORT:-2222}"
+ SSH_USER="${SSH_USER:-cisco}"
+ 
+-# --- Router-1: extern IP en externe poorten (Static PAT) ---
+-ROUTER_IP="${ROUTER_IP:-10.10.20.180}"
+-EXT_APP_PORT="${EXT_APP_PORT:-50505}"       # extern -> server 5050 (flask_app)
+-EXT_LOGIN_PORT="${EXT_LOGIN_PORT:-55555}"   # extern -> server 5555 (flask_app_login)
+-
+ # --- Poorten op de server ---
+ APP_PORT=5050
+ LOGIN_PORT=5555
+ 
+ # --- GitHub en mappen op de server ---
+-REPO_URL="${REPO_URL:-https://github.com/Unluckydodo/infracloud-2026-2027.git}"
++# De inhoud van de oorspronkelijke map devnet staat in de ROOT van deze repo.
++REPO_URL="${REPO_URL:-https://github.com/MaeZinn/flask_deployement.git}"
+ BRANCH="${BRANCH:-main}"
+-REPO_DIR="~/infracloud-2026-2027"   # kloon van de repo op de server
+-CODE_DIR="$REPO_DIR/devnet"         # map met flask_app, flask_app_login, server/
++REPO_DIR="~/flask_deployement"      # kloon van de repo op de server
++CODE_DIR="$REPO_DIR"                # map met flask_app, flask_app_login, server/
+ 
+ # --- Hulpfuncties ---
+ # ssh_srv:  commando uitvoeren op de server
+diff --git a/labvm/deploy_docker.sh b/labvm/deploy_docker.sh
+index 3ecae86..b0016c3 100644
+--- a/labvm/deploy_docker.sh
++++ b/labvm/deploy_docker.sh
+@@ -2,7 +2,7 @@
+ # ============================================================
+ # deploy_docker.sh - DEEL 2: automatische deployment met Docker
+ # Waar:   LABVM (of laptop met Git Bash). Alles op de server gaat via SSH.
+-# Start:  bash labvm/deploy_docker.sh        (vanuit de map devnet)
++# Start:  bash labvm/deploy_docker.sh        (vanuit de root van de repo)
+ # Stappen (mag twee keer na elkaar draaien zonder fout):
+ #   1. prep_docker.sh uitvoeren (eerst met scp naar de server kopiëren,
+ #      want bij de allereerste keer staat de repo er nog niet)
+@@ -16,7 +16,7 @@
+ set -e   # stop bij de eerste fout: bv. een mislukte build start geen nieuwe containers
+ 
+ source "$(dirname "$0")/config.sh"
+-HIER="$(cd "$(dirname "$0")/.." && pwd)"   # lokale map devnet
++HIER="$(cd "$(dirname "$0")/.." && pwd)"   # lokale root van de repo
+ 
+ titel "1. Prep-script (Docker installeren, starten en testen)"
+ scp -o StrictHostKeyChecking=accept-new -P "$SSH_PORT" "$HIER/server/prep_docker.sh" "$SSH_USER@$SERVER:prep_docker.sh"
+diff --git a/labvm/deploy_venv.sh b/labvm/deploy_venv.sh
+index a6ef700..31f7614 100644
+--- a/labvm/deploy_venv.sh
++++ b/labvm/deploy_venv.sh
+@@ -2,7 +2,7 @@
+ # ============================================================
+ # deploy_venv.sh - DEEL 1: automatische deployment met Python venv
+ # Waar:   LABVM (of laptop met Git Bash). Alles op de server gaat via SSH.
+-# Start:  bash labvm/deploy_venv.sh          (vanuit de map devnet)
++# Start:  bash labvm/deploy_venv.sh          (vanuit de root van de repo)
+ # Stappen:
+ #   1. verbinding maken met de server via SSH
+ #   2. code ophalen: de eerste keer git clone, daarna git pull
+diff --git a/labvm/nieuw_lab.sh b/labvm/nieuw_lab.sh
+index 1dab40b..f8ad5f0 100644
+--- a/labvm/nieuw_lab.sh
++++ b/labvm/nieuw_lab.sh
+@@ -1,26 +1,28 @@
+ #!/bin/bash
+ # ============================================================
+ # nieuw_lab.sh - een NIEUW lab maken in CML en daarna alles installeren
+-# Waar:   LABVM (Ubuntu), in de map devnet van de repo
+-# Start:  bash labvm/nieuw_lab.sh                -> router krijgt 10.10.20.180
+-#         bash labvm/nieuw_lab.sh 10.10.20.181   -> ander extern IP voor de router
++# Waar:   LABVM (Ubuntu), in de root van de repo flask_deployement
++# Start:  CML=<IP-van-de-CML-Free-VM> bash labvm/nieuw_lab.sh
+ #         (extra opties zoals --pauze gaan door naar alles_uitvoeren.sh)
++# CML Free: router-1 krijgt zijn externe adres via DHCP. Het script vraagt
++# dat adres na de start op aan de CML-API (layer3_addresses); lukt dat niet,
++# dan typ je het zelf (console router-1: show ip interface brief).
+ # Gebruiker en wachtwoord in het nieuwe lab: cisco / cisco (Enter bij de vraag)
+ # Stappen:
+-#   1. inloggen op CML (10.10.20.161) - je typt zelf je CML-gebruiker en -wachtwoord
++#   1. inloggen op CML Free - je typt zelf je CML-gebruiker en -wachtwoord
+ #   2. een wachtwoord kiezen voor de gebruiker cisco in het nieuwe lab
+-#   3. lab/flask_lab.yaml invullen (IP, wachtwoord, SSH-sleutel van deze LABVM)
++#   3. lab/flask_lab.yaml invullen (wachtwoord, SSH-sleutel van deze LABVM)
+ #   4. het lab importeren en starten via de CML-API
+-#   5. wachten tot router en server bereikbaar zijn
++#   5. DHCP-adres van router-1 opvragen en wachten tot de server bereikbaar is
+ #   6. labvm/alles_uitvoeren.sh: venv + Docker deployen en testen
+ # In git staan GEEN wachtwoorden: lab/flask_lab.yaml bevat alleen plaatshouders.
+ # ============================================================
+ set -e
+ 
+ cd "$(dirname "$0")/.."
+-CML="${CML:-10.10.20.161}"
++CML="${CML:?Gebruik: CML=<IP-van-de-CML-Free-VM> bash labvm/nieuw_lab.sh}"
+ API="https://$CML/api/v0"
+-ROUTER_IP=10.10.20.180
++ROUTER_IP="${ROUTER_IP:-}"                  # DHCP -> pas na de start gekend
+ DOOR=()                                     # opties voor alles_uitvoeren.sh
+ for arg in "$@"; do
+     case "$arg" in
+@@ -31,8 +33,8 @@ done
+ titel() { echo; echo "===== $*"; }
+ 
+ # ------------------------------------------------------------
+-titel "0. Draait er al een lab op $ROUTER_IP?"
+-if timeout 5 bash -c "echo > /dev/tcp/$ROUTER_IP/2222" 2>/dev/null; then
++titel "0. Draait er al een lab op ${ROUTER_IP:-(geen ROUTER_IP opgegeven)}?"
++if [ -n "$ROUTER_IP" ] && timeout 5 bash -c "echo > /dev/tcp/$ROUTER_IP/2222" 2>/dev/null; then
+     echo "      Ja: router en server antwoorden al. Geen nieuw lab nodig."
+     exec bash labvm/alles_uitvoeren.sh "$ROUTER_IP" "${DOOR[@]}"
+ fi
+@@ -66,17 +68,12 @@ fi
+ titel "3. Labbestand invullen"
+ [ -f ~/.ssh/id_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519
+ SSH_KEY=$(cat ~/.ssh/id_ed25519.pub)
+-METEO_IP=$(getent ahostsv4 api.open-meteo.com 2>/dev/null | awk 'NR==1{print $1}' || true)
+-[ -n "$METEO_IP" ] || METEO_IP=$(nslookup api.open-meteo.com 1.1.1.1 2>/dev/null | tr -d '\r' \
+-    | awk '/^Name:/{f=1} f' | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' | head -1 || true)
+-[ -n "$METEO_IP" ] || METEO_IP=188.40.99.226
+ LABFILE=$(mktemp)
+ chmod 600 "$LABFILE"
+ trap 'rm -f "$LABFILE"' EXIT              # tijdelijk bestand met wachtwoord altijd weg
+-sed -e "s|__WACHTWOORD__|$LAB_PW|g" -e "s|__ROUTER_IP__|$ROUTER_IP|g" \
+-    -e "s|__SSH_PUBLIC_KEY__|$SSH_KEY|g" -e "s|__METEO_IP__|$METEO_IP|g" \
++sed -e "s|__WACHTWOORD__|$LAB_PW|g" -e "s|__SSH_PUBLIC_KEY__|$SSH_KEY|g" \
+     lab/flask_lab.yaml > "$LABFILE"
+-echo "      router-1: $ROUTER_IP, SSH-sleutel: ${SSH_KEY:0:30}..., weer-API: $METEO_IP"
++echo "      router-1: DHCP op E0/0, SSH-sleutel: ${SSH_KEY:0:30}..."
+ 
+ titel "4. Lab importeren en starten"
+ ANTWOORD=$(cml -X POST "$API/import" -H "Content-Type: application/x-yaml" --data-binary @"$LABFILE")
+@@ -86,7 +83,25 @@ echo "      lab aangemaakt: $LAB_ID"
+ cml -X PUT "$API/labs/$LAB_ID/start" -o /dev/null
+ echo "      lab gestart: https://$CML/lab/$LAB_ID"
+ 
+-titel "5. Wachten tot router-1 en ubuntu-te klaar zijn (enkele minuten)"
++titel "5. DHCP-adres van router-1 (Ethernet0/0) opvragen"
++# CML leert de adressen van toestellen aan een external connector (DHCP/ARP).
++ROUTER_ID=$(cml "$API/labs/$LAB_ID/nodes?data=true" | tr '{' '\n' \
++            | grep '"label": *"router-1"' | grep -oE '"id": *"[^"]+"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
++if [ -z "$ROUTER_IP" ] && [ -n "$ROUTER_ID" ]; then
++    for i in $(seq 1 60); do
++        ROUTER_IP=$(cml "$API/labs/$LAB_ID/nodes/$ROUTER_ID/layer3_addresses" \
++                    | grep -oE '"ip4": *\[ *"[0-9.]+"' | grep -oE '[0-9]+(\.[0-9]+){3}' | head -1 || true)
++        [ -n "$ROUTER_IP" ] && break
++        sleep 10
++    done
++fi
++if [ -z "$ROUTER_IP" ]; then
++    echo "      CML gaf (nog) geen adres. Kijk op de console van router-1: show ip interface brief"
++    read -r -p "      extern IP van router-1 (Ethernet0/0): " ROUTER_IP
++fi
++echo "      router-1 extern: $ROUTER_IP  (DHCP - kan na een herstart veranderen)"
++
++titel "6. Wachten tot ubuntu-te via de router bereikbaar is (enkele minuten)"
+ for i in $(seq 1 90); do
+     if timeout 5 bash -c "echo > /dev/tcp/$ROUTER_IP/2222" 2>/dev/null; then
+         echo "      SSH via de router bereikbaar na ± $((i*10)) s"
+@@ -96,5 +111,5 @@ for i in $(seq 1 90); do
+     sleep 10
+ done
+ 
+-titel "6. Alles installeren en testen"
++titel "7. Alles installeren en testen"
+ exec bash labvm/alles_uitvoeren.sh "$ROUTER_IP" "${DOOR[@]}"
+diff --git a/labvm/show_db.sh b/labvm/show_db.sh
+index 41da8d0..6ddb923 100644
+--- a/labvm/show_db.sh
++++ b/labvm/show_db.sh
+@@ -2,7 +2,7 @@
+ # ============================================================
+ # show_db.sh - toont de gebruikers in de login-database
+ # Waar:   LABVM (via SSH naar de server)
+-# Start:  bash labvm/show_db.sh            (vanuit de map devnet)
++# Start:  bash labvm/show_db.sh            (vanuit de root van de repo)
+ # Toont:  de venv-database (~/flask_data/login/users.db) en de database in de
+ #         container (volume flask_login_data, /app/data/users.db).
+ #
+diff --git a/labvm/status.sh b/labvm/status.sh
+index a24617f..0b85ce6 100644
+--- a/labvm/status.sh
++++ b/labvm/status.sh
+@@ -2,7 +2,7 @@
+ # ============================================================
+ # status.sh - alles in één oogopslag
+ # Waar:   LABVM (via SSH naar de server)
+-# Start:  bash labvm/status.sh            (vanuit de map devnet)
++# Start:  bash labvm/status.sh            (vanuit de root van de repo)
+ # Toont:  commit server vs GitHub, venv-processen + poorten, Docker-images,
+ #         containers, poorten en volumes, laatste logregels, curl-test
+ #         (op de server én extern via de router), aantal gebruikers.
+diff --git a/network/server_netplan.yaml b/network/server_netplan.yaml
+index d7d85c7..26b5f91 100644
+--- a/network/server_netplan.yaml
++++ b/network/server_netplan.yaml
+@@ -1,4 +1,4 @@
+-# Netwerkconfiguratie van ubuntu-te (10.123.0.254) in het CML-lab.
++# Netwerkconfiguratie van ubuntu-te (10.123.0.254) in het CML Free-lab (ter info).
+ # Meestal is dit al ingesteld in het geïmporteerde lab: eerst controleren met
+ #   ip a          ip route          cat /etc/netplan/*.yaml
+ # Enkel nodig als het IP-adres of de default gateway ontbreekt.
+@@ -14,4 +14,4 @@ network:
+         - to: default
+           via: 10.123.0.1
+       nameservers:
+-        addresses: [8.8.8.8, 1.1.1.1]
++        addresses: [1.1.1.1, 8.8.8.8]
+diff --git a/router/router-1_nat.txt b/router/router-1_nat.txt
+index 8520900..870ff33 100644
+--- a/router/router-1_nat.txt
++++ b/router/router-1_nat.txt
+@@ -1,39 +1,55 @@
+ ! ============================================================================
+-! router-1_nat.txt - Dynamic NAT (PAT) + Static PAT op router-1 (Cisco IOS)
+-! Waar:   console van router-1 in CML (login cisco / cisco)
+-! Hoe:    de blokken hieronder kopiëren en in de console plakken.
+-!         Regels met "!" zijn commentaar (IOS negeert ze).
++! router-1_nat.txt - Dynamic NAT (PAT) + Static PAT op router-1 (Cisco IOS-XE)
++! Versie voor CML Free (IOS 17.x, E0/0 via DHCP)
++! Waar:   console van router-1 in CML
++! Hoe:    EERST de controlecommando's (deel 0) uitvoeren. In de huidige
++!         CML Free-omgeving staat alles uit deel 1-4 AL in de configuratie:
++!         dan hoef je NIETS te plakken. Plak een blok alleen als de controle
++!         toont dat het ontbreekt. Regels met "!" zijn commentaar.
+ !
+-! Netwerk (CML-lab "ThousandEyes-Splunk | Flask App"):
++! Netwerk (topologie ongewijzigd t.o.v. het origineel):
+ !
+-!   externe client / laptop / LABVM
++!   laptop / LABVM (bv. in hetzelfde VMware-netwerk als de CML-VM)
+ !            |
+-!   Ethernet0/0  OUTSIDE  <<EXTERN-IP>> = 10.10.20.180/24 (DevNet-sandbox)
++!   ext-conn-1 (System Bridge)
++!            |
++!   Ethernet0/0  OUTSIDE  adres via DHCP (bv. 192.168.113.133 - NIET vast!)
+ !        [router-1]   Dynamic NAT (PAT) + Static PAT
+ !   Ethernet0/1  INSIDE   10.123.0.1/24
+ !            |
+-!   switch -- ubuntu-te 10.123.0.254 (Flask, Docker)
+-!          -- client-1  10.123.0.253 (Alpine, interne client)
++!   SW2 -- ubuntu-te 10.123.0.254 (Flask, Docker)
++!       -- client-1  10.123.0.253 (Alpine, interne client)
+ !
+-! Invulvelden:
+-!   <<BUITEN>>    = Ethernet0/0     (interface naar buiten)
+-!   <<BINNEN>>    = Ethernet0/1     (interface naar het lab-LAN)
+-!   <<EXTERN-IP>> = 10.10.20.180    (in een gewoon lab: het DHCP-adres van E0/0,
+-!                                    zie "show ip interface brief")
+-!   <<GATEWAY>>   = 10.10.20.254    (default gateway van de DevNet-sandbox)
++! <<EXTERN-IP>> = het DHCP-adres van E0/0, opzoeken met:
++!                 show ip interface brief | include Ethernet0/0
+ ! ============================================================================
+ 
++! ===========================================================================
++! 0. Controle VOORAF (enable-modus "router-1#") - verandert niets
++! ===========================================================================
++show ip interface brief
++!   -> E0/0 <<EXTERN-IP>> (DHCP) en E0/1 10.123.0.1, beide "up up"
++show dhcp lease
++!   -> lease van E0/0, met de default gateway (nu 192.168.113.2)
++show ip route 0.0.0.0
++!   -> default route via de DHCP-gateway
++show running-config | include nat
++!   -> "ip nat outside" (E0/0), "ip nat inside" (E0/1), de overload-regel
++!      en de static-regels voor 2222, 8080, 8443, 50505 en 55555
++
+ enable
+ configure terminal
+ 
+ ! ---------------------------------------------------------------------------
+ ! 1. Interfaces: welke kant is binnen (inside) en welke buiten (outside)?
+ !    NAT vertaalt alleen verkeer tussen een inside- en een outside-interface.
++!    LET OP: wie via SSH (poort 2222) werkt, verliest de verbinding als E0/0
++!    opnieuw een DHCP-adres aanvraagt. Gebruik hiervoor de CML-console.
+ ! ---------------------------------------------------------------------------
+ interface Ethernet0/0
+- description OUTSIDE - naar de sandbox/internet
+- ! DevNet-sandbox: geen DHCP, dus een vast adres. Gewoon lab: "ip address dhcp"
+- ip address 10.10.20.180 255.255.255.0
++ description OUTSIDE - naar ext-conn-1 (DHCP)
++ ! CML Free: adres EN default route komen van de DHCP-server
++ ip address dhcp
+  ip nat outside
+  no shutdown
+ exit
+@@ -45,33 +61,30 @@ interface Ethernet0/1
+ exit
+ 
+ ! ---------------------------------------------------------------------------
+-! 2. Default route: alles wat niet lokaal is, naar de gateway van de sandbox.
+-!    (Gewoon lab met DHCP: "ip route 0.0.0.0 0.0.0.0 dhcp")
++! 2. Default route: met "ip address dhcp" installeert IOS zelf een default
++!    route naar de gateway uit de DHCP-lease. Er is dus GEEN vaste
++!    "ip route 0.0.0.0 0.0.0.0 <gateway>" nodig (de gateway kan veranderen).
+ ! ---------------------------------------------------------------------------
+-ip route 0.0.0.0 0.0.0.0 10.10.20.254
+ 
+ ! ---------------------------------------------------------------------------
+ ! 3. Dynamic NAT / PAT ("NAT overload"): de server krijgt internet.
+-!    - access-list 1: WIE mag vertaald worden? -> het hele lab-LAN 10.123.0.0/24
+-!      (0.0.0.255 is een wildcard-masker: de laatste byte mag alles zijn)
+-!    - overload: alle interne adressen delen het ENE externe IP van E0/0;
+-!      de router houdt de verbindingen uit elkaar met de bronpoort (= PAT).
++!    - ACL: WIE mag vertaald worden? -> het hele lab-LAN 10.123.0.0/24
++!    - overload: alle interne adressen delen het ENE externe IP van E0/0.
+ !    Nodig voor: git clone/pull van GitHub, apt-get, pip, docker pull.
+-!    Het CML-lab heeft dit AL, met de named ACL "NAT_INSIDE" (werkt identiek).
+-!    Staat "ip nat inside source list NAT_INSIDE ..." al in de config
+-!    (show running-config | include nat), sla dit blok dan over.
++!    Bestaat er al een overload-regel met een andere ACL-naam of -nummer
++!    (show running-config | include nat)? Sla dit blok dan over: niet dubbel.
+ ! ---------------------------------------------------------------------------
+-access-list 1 permit 10.123.0.0 0.0.0.255
+-ip nat inside source list 1 interface Ethernet0/0 overload
++ip access-list standard NAT_INSIDE
++ permit 10.123.0.0 0.0.0.255
++exit
++ip nat inside source list NAT_INSIDE interface Ethernet0/0 overload
+ 
+ ! ---------------------------------------------------------------------------
+ ! 4. Static PAT (port forwarding): verkeer van BUITEN naar de server.
+ !    Vorm: ip nat inside source static tcp <intern-IP> <interne-poort>
+ !                                       interface <buiten> <externe-poort>
+-!    Een externe client gebruikt <<EXTERN-IP>>:<externe-poort>; de router
+-!    vertaalt dat naar 10.123.0.254:<interne-poort>.
+-!    Waarom 50505 en niet 5050? In CML is poort 5050 extern gereserveerd.
+-!    Extern en intern MOGEN verschillen: de router vertaalt het poortnummer.
++!    Met "interface Ethernet0/0" volgt de regel automatisch het DHCP-adres.
++!    Waarom 50505 en niet 5050? In CML is poort 5050 gereserveerd.
+ ! ---------------------------------------------------------------------------
+ ! flask_app       : extern 50505 -> ubuntu-te 5050
+ ip nat inside source static tcp 10.123.0.254 5050 interface Ethernet0/0 50505
+@@ -79,26 +92,25 @@ ip nat inside source static tcp 10.123.0.254 5050 interface Ethernet0/0 50505
+ ip nat inside source static tcp 10.123.0.254 5555 interface Ethernet0/0 55555
+ ! SSH naar de server: extern 2222 -> ubuntu-te 22 (deployment vanaf LABVM/laptop)
+ ip nat inside source static tcp 10.123.0.254 22 interface Ethernet0/0 2222
++! (bestaan al in het lab, ongewijzigd) HTTP/HTTPS, bv. voor Jenkins op poort 80
++ip nat inside source static tcp 10.123.0.254 80 interface Ethernet0/0 8080
++ip nat inside source static tcp 10.123.0.254 443 interface Ethernet0/0 8443
+ 
+ end
+ ! configuratie bewaren (overleeft een herstart van de router)
+ write memory
+ 
+ ! ===========================================================================
+-! 5. Controlecommando's (in enable-modus "router-1#", niet in configure terminal)
++! 5. Controlecommando's NA een wijziging (enable-modus "router-1#")
+ ! ===========================================================================
+ show ip interface brief
+-!   -> E0/0 10.10.20.180 en E0/1 10.123.0.1, beide "up up"
+ show ip route
+-!   -> "S* 0.0.0.0/0 [1/0] via 10.10.20.254"  (default route)
++!   -> "S* 0.0.0.0/0 [254/0] via <DHCP-gateway>"  (default route uit DHCP)
+ show running-config | include nat
+-!   -> "ip nat outside", "ip nat inside", de overload-regel en de 3 static-regels
+ show ip nat translations
+-!   -> vaste regels, bv.  tcp 10.10.20.180:50505  10.123.0.254:5050
+-!      en, terwijl de server internet gebruikt (bv. "git pull"), dynamische regels:
+-!      tcp 10.10.20.180:<poort>  10.123.0.254:<poort>  ...  140.82.x.x:443 (GitHub)
++!   -> vaste regels, bv.  tcp <<EXTERN-IP>>:50505  10.123.0.254:5050
++!      en, terwijl de server internet gebruikt (bv. "git pull"), dynamische regels
+ show ip nat statistics
+-!   -> aantal actieve vertalingen, hits/misses, inside/outside interfaces
+ 
+ ! ===========================================================================
+ ! 6. Eén externe poort wijzigen (bv. flask_app van 50505 naar 50600):
+@@ -107,6 +119,6 @@ show ip nat statistics
+ !     ip nat inside source static tcp 10.123.0.254 5050 interface Ethernet0/0 50600
+ !    end
+ !    write memory
+-!    Test:  curl http://10.10.20.180:50600/health   en   curl -k https://10.10.20.180:55555/health
+-!    Pas ook EXT_APP_PORT aan in labvm/config.sh.
++!    Test:  curl http://<<EXTERN-IP>>:50600/health
++!    Pas ook EXT_APP_PORT aan in labvm/config.sh (of config.local.sh).
+ ! ===========================================================================
+diff --git a/server/backup_db.sh b/server/backup_db.sh
+index c1f0048..8813caf 100644
+--- a/server/backup_db.sh
++++ b/server/backup_db.sh
+@@ -4,7 +4,7 @@
+ #                of verwijderen
+ # Waar:   CML-server ubuntu-te
+ # Start:  automatisch via labvm/deploy_venv.sh en labvm/deploy_docker.sh
+-#         manueel:  bash ~/infracloud-2026-2027/devnet/server/backup_db.sh
++#         manueel:  bash ~/flask_deployement/server/backup_db.sh
+ # Backups komen in ~/flask_data/backup/ (met datum en uur in de naam).
+ # ============================================================
+ set -e
+diff --git a/server/diagnose_cml_free.sh b/server/diagnose_cml_free.sh
+new file mode 100644
+index 0000000..ed4c75e
+--- /dev/null
++++ b/server/diagnose_cml_free.sh
+@@ -0,0 +1,62 @@
++#!/bin/bash
++# ============================================================
++# diagnose_cml_free.sh - ALLEEN LEZEN: toestand van ubuntu-te vóór de deployment
++# Waar:   CML-server ubuntu-te (console of: ssh -p 2222 cisco@<ROUTER_IP>)
++# Start:  bash diagnose_cml_free.sh            (sudo vraagt eventueel je wachtwoord)
++# Wat:    netwerk, DNS, luisterende poorten + welk proces erachter zit,
++#         Python-processen, systemd-diensten, Docker, ufw, iptables-NAT.
++# Dit script WIJZIGT NIETS. Er worden geen wachtwoorden of sleutels getoond.
++# ============================================================
++titel() { echo; echo "===== $*"; }
++
++titel "1. Host en netwerk"
++echo "hostname: $(hostname)   gebruiker: $(whoami)"
++ip -br addr
++ip route
++
++titel "2. DNS"
++resolvectl dns 2>/dev/null || cat /etc/resolv.conf
++getent hosts github.com >/dev/null && echo "github.com: OK" || echo "github.com: NIET gevonden"
++getent hosts api.open-meteo.com >/dev/null && echo "api.open-meteo.com: OK" || echo "api.open-meteo.com: NIET gevonden"
++grep -n "open-meteo" /etc/hosts || echo "(geen open-meteo-regel in /etc/hosts)"
++
++titel "3. Luisterende TCP-poorten en processen"
++sudo ss -lntp
++
++titel "4. Wie zit er achter 22, 80, 443, 5050, 5555?"
++for P in 22 80 443 5050 5555; do
++    LIJN=$(sudo ss -lntp | grep -E "[:.]$P[[:space:]]")
++    if [ -z "$LIJN" ]; then echo "poort $P: vrij"; continue; fi
++    echo "poort $P:"
++    for PID in $(echo "$LIJN" | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u); do
++        echo "   PID $PID  cwd=$(sudo readlink /proc/$PID/cwd)"
++        ps -o pid,ppid,user,etime,cmd -p "$PID" | tail -1 | sed 's/^/   /'
++        UNIT=$(systemctl status "$PID" 2>/dev/null | head -1)
++        [ -n "$UNIT" ] && echo "   systemd: $UNIT"
++    done
++done
++
++titel "5. Alle Python-processen"
++ps -eo pid,ppid,user,etime,cmd | grep -E "[p]ython" || echo "(geen)"
++
++titel "6. Draaiende diensten (systemd)"
++systemctl list-units --type=service --state=running --no-pager --no-legend
++
++titel "7. Bestaande mappen van de deployment-scripts"
++ls -ld ~/flask_deployement ~/infracloud-2026-2027 ~/venvs ~/flask_data 2>&1
++ls ~/flask_data/run 2>/dev/null && echo "(PID-bestanden hierboven)"
++
++titel "8. Docker"
++if command -v docker >/dev/null; then
++    sudo docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}'
++    sudo docker volume ls
++else
++    echo "Docker is niet geïnstalleerd"
++fi
++
++titel "9. Firewall en NAT-regels op de server"
++sudo ufw status verbose 2>/dev/null || echo "ufw niet aanwezig"
++sudo iptables -t nat -S PREROUTING 2>/dev/null
++
++titel "10. Systeem"
++lsb_release -ds 2>/dev/null; python3 --version; df -h / | tail -1; free -h | head -2
+diff --git a/server/fix_sandbox.sh b/server/fix_sandbox.sh
+index 52cf9c3..7f58ee3 100644
+--- a/server/fix_sandbox.sh
++++ b/server/fix_sandbox.sh
+@@ -1,17 +1,23 @@
+ #!/bin/bash
+ # ============================================================
+-# fix_sandbox.sh - een (nieuwe of gewiste) DevNet-sandbox bruikbaar maken
++# fix_sandbox.sh - controle (en enkel indien nodig: herstel) van de server
+ # Waar:   CML-server ubuntu-te. Wordt door labvm/alles_uitvoeren.sh met scp
+ #         naar ~/fix_sandbox.sh gekopieerd en uitgevoerd.
+ # Start:  bash ~/fix_sandbox.sh [IP-van-api.open-meteo.com] [--redirect-443]
+-# Waarom: in de DevNet-sandbox zijn 1.1.1.1 en 8.8.8.8 geblokkeerd. Zonder DNS
+-#         werken git clone, apt en pip niet. Dit script lost dat op.
++#
++# Versie voor CML Free. In de oorspronkelijke DevNet-sandbox waren 1.1.1.1 en
++# 8.8.8.8 geblokkeerd en zette dit script OpenDNS. In CML Free werken 1.1.1.1
++# en 8.8.8.8 wel (systemd-resolved, stub 127.0.0.53). Daarom:
++#   - DNS wordt alleen GECONTROLEERD, nooit gewijzigd (geen risico op een
++#     kapotte naamresolutie). Werkt DNS niet, dan stopt het script met uitleg.
++#   - apt-bron: alleen omzetten als security.ubuntu.com niet opgezocht kan worden.
++#   - weer-API in /etc/hosts: alleen als je zelf een IP meegeeft.
++#   - poort 443 -> 5555 (iptables): alleen met de optie --redirect-443.
+ # Wat:    1. wachten tot cloud-init klaar is (anders is apt nog bezig)
+-#         2. DNS: als github.com niet opgezocht kan worden -> OpenDNS gebruiken
+-#         3. apt: security.ubuntu.com is geblokkeerd -> archive.ubuntu.com
+-#         4. weer-API: OpenDNS blokkeert api.open-meteo.com -> vast IP in /etc/hosts
+-#         5. (optie) poort 443 doorsturen naar 5555, als de router geen 55555 heeft:
+-#            de standaard-NAT van het lab stuurt 10.10.20.180:8443 al naar poort 443
++#         2. DNS controleren
++#         3. apt-bron controleren
++#         4. (optie) weer-API vast IP in /etc/hosts
++#         5. (optie) poort 443 doorsturen naar 5555
+ # Mag meerdere keren draaien: alles wordt eerst gecontroleerd.
+ # ============================================================
+ set -e
+@@ -26,30 +32,30 @@ for arg in "$@"; do
+ done
+ 
+ echo "===== [fix_sandbox] 1. Wachten tot cloud-init klaar is"
+-# status --wait geeft exitcode <> 0 bij "error" (bv. door de DNS) -> geen probleem
++# status --wait geeft exitcode <> 0 bij "error" -> geen probleem
+ timeout 600 cloud-init status --wait >/dev/null 2>&1 || true
+ echo "      cloud-init: $(cloud-init status 2>/dev/null | head -1)"
+ 
+-echo "===== [fix_sandbox] 2. DNS"
++echo "===== [fix_sandbox] 2. DNS (alleen controle, er wordt niets gewijzigd)"
+ if getent hosts github.com >/dev/null; then
+-    echo "      DNS werkt al"
++    echo "      DNS werkt: github.com gevonden"
+ else
+-    IF=$(ip route show default | awk '{print $5; exit}')    # bv. ens2
+-    sudo resolvectl dns "$IF" 208.67.222.222 208.67.220.220
+-    # ook in netplan zetten, zodat het na een herstart blijft
+-    sudo sed -i 's/1\.1\.1\.1/208.67.222.222/; s/8\.8\.8\.8/208.67.220.220/' /etc/netplan/*.yaml
+-    sleep 2
+-    getent hosts github.com >/dev/null && echo "      OpenDNS ingesteld op $IF - github.com gevonden" \
+-        || { echo "      FOUT: nog steeds geen DNS"; exit 1; }
++    IF=$(ip route show default | awk '{print $5; exit}')
++    echo "      FOUT: github.com kan niet opgezocht worden. Controleer (er is niets aangepast):"
++    echo "        resolvectl status $IF        (verwacht: DNS Servers 1.1.1.1 8.8.8.8)"
++    echo "        ip route                     (verwacht: default via 10.123.0.1)"
++    echo "        ping -c2 1.1.1.1             (lukt dit niet: NAT op router-1 controleren)"
++    exit 1
+ fi
+ 
+ echo "===== [fix_sandbox] 3. apt-bron"
+-if grep -rqs "security.ubuntu.com" /etc/apt/sources.list /etc/apt/sources.list.d/; then
++if grep -rqs "security.ubuntu.com" /etc/apt/sources.list /etc/apt/sources.list.d/ \
++   && ! getent hosts security.ubuntu.com >/dev/null; then
+     sudo sed -i 's#http://security.ubuntu.com#http://archive.ubuntu.com#g' \
+         /etc/apt/sources.list.d/*.sources /etc/apt/sources.list 2>/dev/null || true
+-    echo "      security.ubuntu.com -> archive.ubuntu.com"
++    echo "      security.ubuntu.com onbereikbaar -> archive.ubuntu.com"
+ else
+-    echo "      al in orde"
++    echo "      in orde - niets gewijzigd"
+ fi
+ 
+ echo "===== [fix_sandbox] 4. Weer-API (api.open-meteo.com)"
+@@ -57,8 +63,10 @@ if [ -n "$METEO_IP" ]; then
+     sudo sed -i '/api\.open-meteo\.com/d' /etc/hosts        # oude regel weg
+     echo "$METEO_IP api.open-meteo.com" | sudo tee -a /etc/hosts >/dev/null
+     echo "      /etc/hosts: $METEO_IP api.open-meteo.com"
++elif getent hosts api.open-meteo.com >/dev/null; then
++    echo "      api.open-meteo.com wordt gewoon via DNS gevonden - niets te doen"
+ else
+-    echo "      geen IP meegegeven - overgeslagen"
++    echo "      LET OP: api.open-meteo.com niet gevonden (weerbericht zal leeg blijven)"
+ fi
+ 
+ if [ "$REDIRECT" = 1 ]; then
+diff --git a/server/herstel_op_server.sh b/server/herstel_op_server.sh
+index aabe0ec..febc533 100644
+--- a/server/herstel_op_server.sh
++++ b/server/herstel_op_server.sh
+@@ -4,23 +4,21 @@
+ # Voor als de server gewist is en je geen LABVM bij de hand hebt.
+ # Waar:   CML-server ubuntu-te (console in CML)
+ # Eerst (de repo staat er na een wipe nog niet):
+-#     sudo resolvectl dns ens2 208.67.222.222
+-#     git clone https://github.com/Unluckydodo/infracloud-2026-2027
++#     git clone https://github.com/MaeZinn/flask_deployement
+ # Start:
+-#     bash ~/infracloud-2026-2027/devnet/server/herstel_op_server.sh
+-# Wat:    sandbox (DNS, apt, weer-API) -> code bijwerken -> venv voorbereiden
++#     bash ~/flask_deployement/server/herstel_op_server.sh
++# Wat:    controle (DNS, apt) -> code bijwerken -> venv voorbereiden
+ #         -> Docker installeren -> images bouwen -> containers starten -> test
+ # Mag meerdere keren draaien.
+ # ============================================================
+ set -e
+ 
+ CODE_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+-REPO_DIR="$(cd "$CODE_DIR/.." && pwd)"
+-METEO_IP="188.40.99.226"     # api.open-meteo.com (OpenDNS blokkeert die naam)
++REPO_DIR="$CODE_DIR"         # de inhoud van devnet staat in de root van de repo
+ titel() { echo; echo "===== $*"; }
+ 
+-titel "1. Sandbox bruikbaar maken (DNS, apt-bron, weer-API)"
+-bash "$CODE_DIR/server/fix_sandbox.sh" "$METEO_IP"
++titel "1. Server controleren (DNS, apt-bron) - DNS wordt niet gewijzigd"
++bash "$CODE_DIR/server/fix_sandbox.sh"
+ 
+ titel "2. Laatste versie van GitHub"
+ git -C "$REPO_DIR" pull --ff-only
+@@ -47,5 +45,5 @@ sudo docker ps --filter name=flask-app --format 'table {{.Names}}\t{{.Status}}\t
+ curl -s  -o /dev/null -w '      http://localhost:5050/health   -> HTTP %{http_code}\n' http://localhost:5050/health
+ curl -sk -o /dev/null -w '      https://localhost:5555/health  -> HTTP %{http_code}\n' https://localhost:5555/health
+ 
+-titel "KLAAR. Extern: http://10.10.20.180:50505  en  https://10.10.20.180:55555"
++titel "KLAAR. Extern: http://<ROUTER_IP>:50505  en  https://<ROUTER_IP>:55555  (ROUTER_IP = DHCP-adres E0/0 van router-1)"
+ echo "      Vraag 4: bash $CODE_DIR/server/vraag4_poort_vrijmaken.sh"
+diff --git a/server/prep_docker.sh b/server/prep_docker.sh
+index 6e0d152..e189e94 100644
+--- a/server/prep_docker.sh
++++ b/server/prep_docker.sh
+@@ -50,12 +50,19 @@ else
+ fi
+ 
+ echo "===== [prep_docker] 6. Firewall (ufw)"
++# CML Free: de bestaande netwerkregels niet onnodig veranderen.
++# - ufw al actief  -> alleen 22, 5050 en 5555 openzetten (SSH blijft open)
++# - ufw inactief   -> niets doen, tenzij UFW_ENABLE=1 (dan eerst 22 open, daarna aan)
+ if command -v ufw >/dev/null; then
+-    sudo ufw allow 22/tcp   >/dev/null
+-    sudo ufw allow 5050/tcp >/dev/null
+-    sudo ufw allow 5555/tcp >/dev/null
+-    sudo ufw --force enable >/dev/null
+-    echo "      ufw actief: 22, 5050 en 5555 open"
++    if sudo ufw status | grep -q "Status: active" || [ "${UFW_ENABLE:-0}" = 1 ]; then
++        sudo ufw allow 22/tcp   >/dev/null
++        sudo ufw allow 5050/tcp >/dev/null
++        sudo ufw allow 5555/tcp >/dev/null
++        if [ "${UFW_ENABLE:-0}" = 1 ]; then sudo ufw --force enable >/dev/null; fi
++        echo "      ufw actief: 22, 5050 en 5555 open"
++    else
++        echo "      ufw staat uit - ongewijzigd gelaten (UFW_ENABLE=1 om hem aan te zetten)"
++    fi
+ fi
+ 
+ echo "===== [prep_docker] klaar"
+diff --git a/server/prep_venv.sh b/server/prep_venv.sh
+index 0ef0d55..9895a4b 100644
+--- a/server/prep_venv.sh
++++ b/server/prep_venv.sh
+@@ -3,7 +3,7 @@
+ # prep_venv.sh - server voorbereiden voor DEEL 1 (Python venv)
+ # Waar:   CML-server ubuntu-te (10.123.0.254)
+ # Start:  automatisch via labvm/deploy_venv.sh
+-#         of manueel op de server:  bash ~/infracloud-2026-2027/devnet/server/prep_venv.sh
++#         of manueel op de server:  bash ~/flask_deployement/server/prep_venv.sh
+ # Wat:    1. Linux-pakketten installeren (enkel als ze ontbreken)
+ #         2. mappen aanmaken (mkdir -p)
+ #         3. geheime sleutel aanmaken (één keer, staat NIET in git)
+@@ -17,7 +17,7 @@
+ # Zo start de app nooit met een half geïnstalleerde omgeving.
+ set -e
+ 
+-CODE_DIR="$(cd "$(dirname "$0")/.." && pwd)"   # .../devnet (map van de repo)
++CODE_DIR="$(cd "$(dirname "$0")/.." && pwd)"   # root van de repo flask_deployement
+ VENVS="$HOME/venvs"                             # venvs BUITEN de repo-map
+ DATA="$HOME/flask_data"                         # database, logs, PID's, backups
+ APPS="flask_app flask_app_login"
+@@ -66,12 +66,19 @@ for APP in $APPS; do
+ done
+ 
+ echo "===== [prep_venv] 6. Firewall (ufw)"
++# CML Free: de bestaande netwerkregels niet onnodig veranderen.
++# - ufw al actief  -> alleen 22, 5050 en 5555 openzetten (SSH blijft open)
++# - ufw inactief   -> niets doen, tenzij UFW_ENABLE=1 (dan eerst 22 open, daarna aan)
+ if command -v ufw >/dev/null; then
+-    sudo ufw allow 22/tcp   >/dev/null
+-    sudo ufw allow 5050/tcp >/dev/null
+-    sudo ufw allow 5555/tcp >/dev/null
+-    sudo ufw --force enable >/dev/null
+-    echo "      ufw actief: 22, 5050 en 5555 open"
++    if sudo ufw status | grep -q "Status: active" || [ "${UFW_ENABLE:-0}" = 1 ]; then
++        sudo ufw allow 22/tcp   >/dev/null
++        sudo ufw allow 5050/tcp >/dev/null
++        sudo ufw allow 5555/tcp >/dev/null
++        if [ "${UFW_ENABLE:-0}" = 1 ]; then sudo ufw --force enable >/dev/null; fi
++        echo "      ufw actief: 22, 5050 en 5555 open"
++    else
++        echo "      ufw staat uit - ongewijzigd gelaten (UFW_ENABLE=1 om hem aan te zetten)"
++    fi
+ else
+     echo "      ufw niet aanwezig - overgeslagen"
+ fi
+diff --git a/server/run_containers.sh b/server/run_containers.sh
+index de501db..db31372 100644
+--- a/server/run_containers.sh
++++ b/server/run_containers.sh
+@@ -4,15 +4,15 @@
+ # Waar:   CML-server ubuntu-te
+ # Start:  automatisch via labvm/deploy_docker.sh (na het bouwen van de images
+ #         en na stop_containers.sh). Manueel:
+-#         bash ~/infracloud-2026-2027/devnet/server/run_containers.sh
++#         bash ~/flask_deployement/server/run_containers.sh
+ # ============================================================
+ set -e
+ 
+ DATA="$HOME/flask_data"
+ 
+-# Extra voor de DevNet-sandbox: de DNS daar (OpenDNS) blokkeert api.open-meteo.com.
+-# Staat die naam in /etc/hosts van de server, geef hem dan ook aan de container
+-# (--add-host), anders werkt het weerbericht niet. In een gewoon lab: niets.
++# Alleen als api.open-meteo.com met de hand in /etc/hosts van de server staat
++# (oude DevNet-workaround), geven we hem ook aan de container (--add-host).
++# In CML Free werkt DNS gewoon: dan gebeurt hier niets.
+ ADD_HOST=""
+ OM_IP=$(awk '$2=="api.open-meteo.com"{print $1; exit}' /etc/hosts)
+ [ -n "$OM_IP" ] && ADD_HOST="--add-host api.open-meteo.com:$OM_IP"
+diff --git a/server/show_db.sh b/server/show_db.sh
+index 8c55fcc..a616a37 100644
+--- a/server/show_db.sh
++++ b/server/show_db.sh
+@@ -2,7 +2,7 @@
+ # ============================================================
+ # show_db.sh - toont de gebruikers in de login-database
+ # Waar:   OP DE SERVER ubuntu-te (console of SSH)
+-# Start:  cd ~/infracloud-2026-2027/devnet && git pull && bash server/show_db.sh
++# Start:  cd ~/flask_deployement && git pull && bash server/show_db.sh
+ # Toont:  de venv-database (~/flask_data/login/users.db) en de database in de
+ #         container flask-app-login (volume flask_login_data, /app/data/users.db).
+ # We bewaren nooit het wachtwoord zelf, alleen een hash (PBKDF2-SHA256 met salt).
+diff --git a/server/start_venv.sh b/server/start_venv.sh
+index df564d5..ca18b30 100644
+--- a/server/start_venv.sh
++++ b/server/start_venv.sh
+@@ -3,8 +3,8 @@
+ # start_venv.sh <appnaam> - start één Flask-app in zijn venv, op de achtergrond
+ # Waar:   CML-server ubuntu-te
+ # Start:  automatisch via labvm/deploy_venv.sh, of manueel:
+-#         bash ~/infracloud-2026-2027/devnet/server/start_venv.sh flask_app
+-#         bash ~/infracloud-2026-2027/devnet/server/start_venv.sh flask_app_login
++#         bash ~/flask_deployement/server/start_venv.sh flask_app
++#         bash ~/flask_deployement/server/start_venv.sh flask_app_login
+ # Wat:    nohup python -u <app>.py > <app>.log 2>&1 &   en de PID bewaren met $!
+ # ============================================================
+ set -e
+@@ -28,6 +28,17 @@ if [ "$APP" = "flask_app_login" ]; then
+     export SECRET_KEY="$(cat "$DATA/secret_key")"
+ fi
+ 
++# Is de poort al bezet door een ander proces (niet via ons PID-bestand)?
++# Bv. een app die al op de server draaide. Die stoppen we NIET zomaar:
++# eerst nakijken wat het is (zie docs/CML_FREE.md, diagnose).
++[ "$APP" = "flask_app_login" ] && POORT=5555 || POORT=5050
++if ss -lnt | awk '{print $4}' | grep -qE ":$POORT\$"; then
++    echo "      FOUT: poort $POORT is al in gebruik door een ander proces:"
++    { sudo -n ss -lntp 2>/dev/null || ss -lnt; } | grep ":$POORT " | sed 's/^/        /' || true
++    echo "      Stop dat proces zelf (na controle), of gebruik de Docker-deployment niet tegelijk."
++    exit 1
++fi
++
+ cd "$CODE_DIR/$APP"
+ # nohup     : app blijft draaien als de SSH-sessie sluit (negeert het "hangup"-signaal)
+ # python -u : uitvoer niet bufferen, zodat de log meteen gevuld wordt
+diff --git a/server/status_server.sh b/server/status_server.sh
+index ee8c1f5..40c8d64 100644
+--- a/server/status_server.sh
++++ b/server/status_server.sh
+@@ -3,7 +3,7 @@
+ # status_server.sh - toont de toestand van beide apps OP de server
+ # Waar:   CML-server ubuntu-te
+ # Start:  via labvm/status.sh, of manueel:
+-#         bash ~/infracloud-2026-2027/devnet/server/status_server.sh
++#         bash ~/flask_deployement/server/status_server.sh
+ # Geen set -e: een status-script moet alles tonen, ook als één deel faalt.
+ # ============================================================
+ DATA="$HOME/flask_data"
+diff --git a/server/stop_containers.sh b/server/stop_containers.sh
+index 5dc000b..42de56a 100644
+--- a/server/stop_containers.sh
++++ b/server/stop_containers.sh
+@@ -3,7 +3,7 @@
+ # stop_containers.sh - de containers stoppen en verwijderen (alleen als ze bestaan)
+ # Waar:   CML-server ubuntu-te
+ # Start:  automatisch via labvm/deploy_docker.sh en labvm/deploy_venv.sh
+-#         manueel:  bash ~/infracloud-2026-2027/devnet/server/stop_containers.sh
++#         manueel:  bash ~/flask_deployement/server/stop_containers.sh
+ # Let op: de backup van users.db gebeurt vooraf met backup_db.sh.
+ #         Het VOLUME flask_login_data blijft bestaan -> de accounts blijven bewaard.
+ # ============================================================
+diff --git a/server/stop_venv.sh b/server/stop_venv.sh
+index eb9b60e..ae0339b 100644
+--- a/server/stop_venv.sh
++++ b/server/stop_venv.sh
+@@ -2,8 +2,8 @@
+ # ============================================================
+ # stop_venv.sh <appnaam|all> - stopt één venv-app (de andere blijft draaien)
+ # Waar:   CML-server ubuntu-te
+-# Start:  bash ~/infracloud-2026-2027/devnet/server/stop_venv.sh flask_app
+-#         bash ~/infracloud-2026-2027/devnet/server/stop_venv.sh all     (beide)
++# Start:  bash ~/flask_deployement/server/stop_venv.sh flask_app
++#         bash ~/flask_deployement/server/stop_venv.sh all     (beide)
+ # Wat:    leest de PID uit het PID-bestand en stopt enkel dat proces (kill)
+ # ============================================================
+ set -e
+diff --git a/server/vraag4_poort_vrijmaken.sh b/server/vraag4_poort_vrijmaken.sh
+index 2d37211..6be4c80 100644
+--- a/server/vraag4_poort_vrijmaken.sh
++++ b/server/vraag4_poort_vrijmaken.sh
+@@ -4,7 +4,7 @@
+ # "Hoe maak je de poort van een venv-app vrij voor Docker
+ #  zonder de andere app te onderbreken?"
+ # Waar:   CML-server ubuntu-te (venv-apps moeten draaien)
+-# Start:  bash ~/infracloud-2026-2027/devnet/server/vraag4_poort_vrijmaken.sh
++# Start:  bash ~/flask_deployement/server/vraag4_poort_vrijmaken.sh
+ # Na elke stap wacht het script op Enter, zodat je kunt uitleggen.
+ # Draaien de venv-apps niet, dan zet het script ze eerst zelf klaar.
+ # Na de demo terug naar Docker:  bash .../vraag4_poort_vrijmaken.sh docker
+diff --git a/tests/test_flask_app.py b/tests/test_flask_app.py
+index 2c2f670..1a442bb 100644
+--- a/tests/test_flask_app.py
++++ b/tests/test_flask_app.py
+@@ -1,6 +1,6 @@
+ """Unit tests voor flask_app (zonder netwerk, zonder server).
+ 
+-Starten (vanuit de map devnet, in een venv met de requirements van flask_app):
++Starten (vanuit de root van de repo, in een venv met de requirements van flask_app):
+     python -m unittest discover -s tests -v
+ 
+ Flask heeft een ingebouwde "test client": die stuurt een aanvraag rechtstreeks
+diff --git a/tests/test_flask_app_login.py b/tests/test_flask_app_login.py
+index cdda996..0d5709e 100644
+--- a/tests/test_flask_app_login.py
++++ b/tests/test_flask_app_login.py
+@@ -1,6 +1,6 @@
+ """Unit tests voor flask_app_login: signup, geldige en ongeldige login, hashing.
+ 
+-Starten (vanuit de map devnet, in een venv met de requirements van flask_app_login):
++Starten (vanuit de root van de repo, in een venv met de requirements van flask_app_login):
+     python -m unittest discover -s tests -v
+ 
+ De database is een tijdelijk bestand (DATABASE_PATH), zodat de tests nooit

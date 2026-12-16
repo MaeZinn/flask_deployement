@@ -1,0 +1,17 @@
+# Netwerkconfiguratie van ubuntu-te (10.123.0.254) in het CML-lab.
+# Meestal is dit al ingesteld in het geïmporteerde lab: eerst controleren met
+#   ip a          ip route          cat /etc/netplan/*.yaml
+# Enkel nodig als het IP-adres of de default gateway ontbreekt.
+# Toepassen:  sudo netplan apply
+# Interface-naam controleren met:  ip link   (bv. ens2, ens3, eth0)
+network:
+  version: 2
+  ethernets:
+    ens2:
+      dhcp4: false
+      addresses: [10.123.0.254/24]
+      routes:
+        - to: default
+          via: 10.123.0.1
+      nameservers:
+        addresses: [8.8.8.8, 1.1.1.1]

@@ -1,0 +1,14 @@
+# Bestanden die NIET in git/GitHub mogen
+# (databases, virtual environments, logs, PID-bestanden, geheimen)
+*.db
+data/
+venv/
+.venv/
+__pycache__/
+*.pyc
+*.log
+*.pid
+.env
+secret_key
+# lokale instellingen (bv. ROUTER_IP via DHCP) - per laptop anders
+labvm/config.local.sh

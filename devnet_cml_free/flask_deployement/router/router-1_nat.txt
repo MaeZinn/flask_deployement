@@ -1,0 +1,124 @@
+! ============================================================================
+! router-1_nat.txt - Dynamic NAT (PAT) + Static PAT op router-1 (Cisco IOS-XE)
+! Versie voor CML Free (IOS 17.x, E0/0 via DHCP)
+! Waar:   console van router-1 in CML
+! Hoe:    EERST de controlecommando's (deel 0) uitvoeren. In de huidige
+!         CML Free-omgeving staat alles uit deel 1-4 AL in de configuratie:
+!         dan hoef je NIETS te plakken. Plak een blok alleen als de controle
+!         toont dat het ontbreekt. Regels met "!" zijn commentaar.
+!
+! Netwerk (topologie ongewijzigd t.o.v. het origineel):
+!
+!   laptop / LABVM (bv. in hetzelfde VMware-netwerk als de CML-VM)
+!            |
+!   ext-conn-1 (System Bridge)
+!            |
+!   Ethernet0/0  OUTSIDE  adres via DHCP (bv. 192.168.113.133 - NIET vast!)
+!        [router-1]   Dynamic NAT (PAT) + Static PAT
+!   Ethernet0/1  INSIDE   10.123.0.1/24
+!            |
+!   SW2 -- ubuntu-te 10.123.0.254 (Flask, Docker)
+!       -- client-1  10.123.0.253 (Alpine, interne client)
+!
+! <<EXTERN-IP>> = het DHCP-adres van E0/0, opzoeken met:
+!                 show ip interface brief | include Ethernet0/0
+! ============================================================================
+
+! ===========================================================================
+! 0. Controle VOORAF (enable-modus "router-1#") - verandert niets
+! ===========================================================================
+show ip interface brief
+!   -> E0/0 <<EXTERN-IP>> (DHCP) en E0/1 10.123.0.1, beide "up up"
+show dhcp lease
+!   -> lease van E0/0, met de default gateway (nu 192.168.113.2)
+show ip route 0.0.0.0
+!   -> default route via de DHCP-gateway
+show running-config | include nat
+!   -> "ip nat outside" (E0/0), "ip nat inside" (E0/1), de overload-regel
+!      en de static-regels voor 2222, 8080, 8443, 50505 en 55555
+
+enable
+configure terminal
+
+! ---------------------------------------------------------------------------
+! 1. Interfaces: welke kant is binnen (inside) en welke buiten (outside)?
+!    NAT vertaalt alleen verkeer tussen een inside- en een outside-interface.
+!    LET OP: wie via SSH (poort 2222) werkt, verliest de verbinding als E0/0
+!    opnieuw een DHCP-adres aanvraagt. Gebruik hiervoor de CML-console.
+! ---------------------------------------------------------------------------
+interface Ethernet0/0
+ description OUTSIDE - naar ext-conn-1 (DHCP)
+ ! CML Free: adres EN default route komen van de DHCP-server
+ ip address dhcp
+ ip nat outside
+ no shutdown
+exit
+interface Ethernet0/1
+ description INSIDE - lab-LAN 10.123.0.0/24
+ ip address 10.123.0.1 255.255.255.0
+ ip nat inside
+ no shutdown
+exit
+
+! ---------------------------------------------------------------------------
+! 2. Default route: met "ip address dhcp" installeert IOS zelf een default
+!    route naar de gateway uit de DHCP-lease. Er is dus GEEN vaste
+!    "ip route 0.0.0.0 0.0.0.0 <gateway>" nodig (de gateway kan veranderen).
+! ---------------------------------------------------------------------------
+
+! ---------------------------------------------------------------------------
+! 3. Dynamic NAT / PAT ("NAT overload"): de server krijgt internet.
+!    - ACL: WIE mag vertaald worden? -> het hele lab-LAN 10.123.0.0/24
+!    - overload: alle interne adressen delen het ENE externe IP van E0/0.
+!    Nodig voor: git clone/pull van GitHub, apt-get, pip, docker pull.
+!    Bestaat er al een overload-regel met een andere ACL-naam of -nummer
+!    (show running-config | include nat)? Sla dit blok dan over: niet dubbel.
+! ---------------------------------------------------------------------------
+ip access-list standard NAT_INSIDE
+ permit 10.123.0.0 0.0.0.255
+exit
+ip nat inside source list NAT_INSIDE interface Ethernet0/0 overload
+
+! ---------------------------------------------------------------------------
+! 4. Static PAT (port forwarding): verkeer van BUITEN naar de server.
+!    Vorm: ip nat inside source static tcp <intern-IP> <interne-poort>
+!                                       interface <buiten> <externe-poort>
+!    Met "interface Ethernet0/0" volgt de regel automatisch het DHCP-adres.
+!    Waarom 50505 en niet 5050? In CML is poort 5050 gereserveerd.
+! ---------------------------------------------------------------------------
+! flask_app       : extern 50505 -> ubuntu-te 5050
+ip nat inside source static tcp 10.123.0.254 5050 interface Ethernet0/0 50505
+! flask_app_login : extern 55555 -> ubuntu-te 5555 (HTTPS)
+ip nat inside source static tcp 10.123.0.254 5555 interface Ethernet0/0 55555
+! SSH naar de server: extern 2222 -> ubuntu-te 22 (deployment vanaf LABVM/laptop)
+ip nat inside source static tcp 10.123.0.254 22 interface Ethernet0/0 2222
+! (bestaan al in het lab, ongewijzigd) HTTP/HTTPS, bv. voor Jenkins op poort 80
+ip nat inside source static tcp 10.123.0.254 80 interface Ethernet0/0 8080
+ip nat inside source static tcp 10.123.0.254 443 interface Ethernet0/0 8443
+
+end
+! configuratie bewaren (overleeft een herstart van de router)
+write memory
+
+! ===========================================================================
+! 5. Controlecommando's NA een wijziging (enable-modus "router-1#")
+! ===========================================================================
+show ip interface brief
+show ip route
+!   -> "S* 0.0.0.0/0 [254/0] via <DHCP-gateway>"  (default route uit DHCP)
+show running-config | include nat
+show ip nat translations
+!   -> vaste regels, bv.  tcp <<EXTERN-IP>>:50505  10.123.0.254:5050
+!      en, terwijl de server internet gebruikt (bv. "git pull"), dynamische regels
+show ip nat statistics
+
+! ===========================================================================
+! 6. Eén externe poort wijzigen (bv. flask_app van 50505 naar 50600):
+!    configure terminal
+!     no ip nat inside source static tcp 10.123.0.254 5050 interface Ethernet0/0 50505
+!     ip nat inside source static tcp 10.123.0.254 5050 interface Ethernet0/0 50600
+!    end
+!    write memory
+!    Test:  curl http://<<EXTERN-IP>>:50600/health
+!    Pas ook EXT_APP_PORT aan in labvm/config.sh (of config.local.sh).
+! ===========================================================================

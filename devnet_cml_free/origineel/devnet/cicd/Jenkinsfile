@@ -1,0 +1,73 @@
+// ============================================================
+// Jenkinsfile - CI/CD-pipeline voor flask_app en flask_app_login (lab 6.3.6)
+// In Jenkins: New Item -> Pipeline -> "Pipeline script from SCM"
+//   SCM: Git, Repository URL: https://github.com/Unluckydodo/infracloud-2026-2027.git
+//   Branch: */main, Script Path: devnet/cicd/Jenkinsfile
+// Stappen: code ophalen -> unit tests -> images bouwen -> containers (her)starten
+//          -> testen met curl. Faalt een stap, dan stopt de pipeline (zoals set -e).
+// De CI-containers gebruiken eigen namen en poorten (5060/5565), zodat ze de
+// gewone deployment (5050/5555) niet storen.
+// ============================================================
+pipeline {
+    agent any
+
+    environment {
+        APP_DIR = "devnet"
+    }
+
+    stages {
+        stage('Preparation') {
+            steps {
+                // Oude CI-containers verwijderen; catchError: geen fout als ze niet bestaan
+                catchError(buildResult: 'SUCCESS', stageResult: 'SUCCESS') {
+                    sh 'docker rm -f flask-app-ci flask-app-login-ci'
+                }
+            }
+        }
+
+        stage('Unit tests') {
+            steps {
+                // Tests draaien in een tijdelijke Python-container.
+                // --volumes-from: die container ziet dezelfde workspace als Jenkins.
+                sh '''
+                    docker run --rm --volumes-from jenkins_server -w "$WORKSPACE/$APP_DIR" python:3.12-slim \
+                      sh -c "pip install -q -r flask_app/requirements.txt -r flask_app_login/requirements.txt \
+                             && python -m unittest discover -s tests -v"
+                '''
+            }
+        }
+
+        stage('Build') {
+            steps {
+                sh 'docker build -t flask-app-ci       "$APP_DIR/flask_app"'
+                sh 'docker build -t flask-app-login-ci "$APP_DIR/flask_app_login"'
+            }
+        }
+
+        stage('Deploy (test)') {
+            steps {
+                sh 'docker run -d --name flask-app-ci       -p 5060:5050 flask-app-ci'
+                sh 'docker run -d --name flask-app-login-ci -p 5565:5555 -e SECRET_KEY=ci-test flask-app-login-ci'
+                sh 'sleep 8'
+            }
+        }
+
+        stage('Results') {
+            steps {
+                // 172.17.0.1 = de Docker-host gezien vanuit de Jenkins-container
+                sh 'curl -sf http://172.17.0.1:5060/health'
+                sh 'curl -sfk https://172.17.0.1:5565/health'
+                sh '''
+                    curl -sk -F username=ci -F password=Geheim12345 https://172.17.0.1:5565/signup/v2
+                    curl -sk -F username=ci -F password=Geheim12345 https://172.17.0.1:5565/login/v2 | grep -q successful
+                    curl -sk -F username=ci -F password=fout        https://172.17.0.1:5565/login/v2 | grep -q Invalid
+                '''
+            }
+        }
+    }
+
+    post {
+        success { echo 'Pipeline geslaagd: tests OK, images gebouwd, apps antwoorden.' }
+        failure { echo 'Pipeline mislukt: bekijk de Console Output van de stap die rood is.' }
+    }
+}
